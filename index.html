@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="csrf-token" content="__CSRF__"/>
+  <title>CSUBot</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="csubot.css" />
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">Skip to main content</a>
+
+  <header>
+    <div class="header-title">CSU<span>Bot</span></div>
+    <div class="header-actions">
+      <button id="clearBtn" type="button" class="config-btn"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Clear chat</button>
+      __ROLE_NAV__
+      <a class="config-btn" href="__PREFIX__/privacy"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Privacy &amp; Terms</a>
+      <button type="button" class="config-btn" data-theme-toggle aria-pressed="false" aria-label="Switch to dark mode"><svg class="icon-moon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg class="icon-sun" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg><span class="theme-label">Dark</span></button>
+      <form method="POST" action="__PREFIX__/logout" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="__CSRF__"/>
+        <button type="submit" class="config-btn"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Sign out</button>
+      </form>
+
+      <div class="status-pill">
+        <div class="status-dot" aria-hidden="true"></div>
+        Online
+      </div>
+    </div>
+  </header>
+
+  <main id="mainContent" class="chat-main">
+    <!-- aria-live is off so screen readers announce the finished answer once via #srStatus -->
+    <div id="messages" role="log" aria-live="off" aria-label="Conversation with CSUBot" tabindex="0">
+      <div class="empty-state" id="emptyState">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="12" cy="12" r="10" stroke="#FDB913" stroke-width="1.5" fill="none"/>
+            <path d="M8 13s1 2 4 2 4-2 4-2" stroke="#FDB913" stroke-width="1.5" stroke-linecap="round"/>
+            <circle cx="9.5" cy="10.5" r="1" fill="#FDB913"/>
+            <circle cx="14.5" cy="10.5" r="1" fill="#FDB913"/>
+          </svg>
+        </div>
+        <h2>How can I help you today?</h2>
+        <p>Ask me about CSUB classes, deadlines, services, or campus life.</p>
+      </div>
+    </div>
+
+    <div id="srStatus" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="errorToast" role="alert"></div>
+
+    <div class="input-area">
+      <div class="input-row">
+        <label class="sr-only" for="userInput">Your question for CSUBot</label>
+        <textarea id="userInput" rows="1" maxlength="2000" placeholder="Ask CSUBot a question…"></textarea>
+        <button id="stopBtn" type="button" title="Stop generating" aria-label="Stop generating" hidden>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+          </svg>
+        </button>
+        <button id="sendBtn" type="button" title="Send (Enter)" aria-label="Send message">
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </div>
+      <p class="input-hint">CSUBot may produce inaccurate information. Verify official policies at <a href="https://www.csub.edu" target="_blank" rel="noopener noreferrer">csub.edu</a> &middot; <a href="__PREFIX__/privacy">Privacy &amp; Terms</a></p>
+    </div>
+  </main>
+
+  <script nonce="__NONCE__">window.CSUBOT_PREFIX = '__PREFIX__';</script>
+  <script src="session-history.js" data-session="__CHAT_SESSION__"></script>
+  <script src="csubot.js"></script>
+</body>
+</html>

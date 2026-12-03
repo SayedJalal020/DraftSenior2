@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>CSUBot — Privacy, Terms &amp; Disclaimer</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="csubot.css"/>
+  <link rel="stylesheet" href="panel.css"/>
+</head>
+<body class="panel-body">
+<a class="skip-link" href="#mainContent">Skip to main content</a>
+<header>
+  <div class="header-title">CSU<span>Bot</span> Privacy &amp; Terms</div>
+  <div class="header-actions">
+    __PRIVACY_NAV__
+    <button type="button" class="config-btn" data-theme-toggle aria-pressed="false" aria-label="Switch to dark mode"><svg class="icon-moon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg class="icon-sun" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg><span class="theme-label">Dark</span></button>
+  </div>
+</header>
+<main class="panel" id="mainContent">
+  <h1>Privacy Notice, AI Disclaimer &amp; Terms of Use</h1>
+  <p class="lede">CSUBot is an automated campus information assistant developed as a California State University, Bakersfield (CSUB) senior project. Please review how CSUBot works and what information it handles before using it.</p>
+
+  <section class="legal-section">
+    <h2>1. AI Assistant &amp; Non-Binding Advising Disclaimer</h2>
+    <p>CSUBot uses an open-source large language model hosted on CSUB campus hardware to summarize public campus information. Because AI models can misread context, omit exceptions, or produce inaccurate statements:</p>
+    <ul>
+      <li>Responses are provided <strong>for general informational convenience only</strong>.</li>
+      <li>CSUBot <strong>does not provide official academic, admissions, graduation, financial aid, residency, or legal advising</strong>.</li>
+      <li>Always verify deadlines, degree requirements, fees, and policies in the official <a href="https://catalog.csub.edu" target="_blank" rel="noopener noreferrer">CSUB Catalog</a>, <a href="https://www.csub.edu/calendars/academic.shtml" target="_blank" rel="noopener noreferrer">Academic Calendar</a>, <a href="https://my.csub.edu" target="_blank" rel="noopener noreferrer">myCSUB</a>, or with your assigned advisor or campus office. Official university publications govern in the event of any discrepancy.</li>
+    </ul>
+  </section>
+
+  <section class="legal-section">
+    <h2>2. Emergencies, Crisis Support &amp; Non-Monitoring Notice</h2>
+    <p><strong>Chats are not monitored in real time</strong> by university staff, counselors, or police, and CSUBot cannot dispatch emergency assistance.</p>
+    <ul>
+      <li><strong>Immediate danger or medical emergency:</strong> Call <strong>911</strong> or CSUB University Police at <strong>(661) 654-2111</strong> (24/7).</li>
+      <li><strong>Mental health crisis:</strong> Call or text <strong>988</strong> (Suicide &amp; Crisis Lifeline, free and confidential 24/7) or call the CSUB Counseling Center at <strong>(661) 654-3366</strong> (press 2 after hours).</li>
+      <li><strong>Official reporting:</strong> Typing a message into CSUBot <strong>does not constitute an official police report, Clery Act report, disability accommodation request, or formal Title IX / discrimination complaint</strong>. Contact University Police, CAEN, or CSUB's Title IX office directly to file an official report.</li>
+    </ul>
+  </section>
+
+  <section class="legal-section">
+    <h2>3. Student Privacy &amp; What Information Is Stored</h2>
+    <p>All AI model inference runs locally on CSUB hardware (<code>hpc1.csub.edu</code>). No prompts, responses, fonts, or analytics are sent to third-party AI providers or external ad networks.</p>
+    <ul>
+      <li><strong>Chat history:</strong> The conversation is kept in this browser tab for the current sign-in. Signing out clears this tab’s saved chat. A new sign-in starts with an empty conversation.</li>
+      <li><strong>Quality improvement:</strong> CSUBot removes common identifiers from unanswered questions and sends the cleaned question to the campus model to rewrite as a general topic. Only a successful rewrite can be saved for staff review. Staff see the topic, count, and day.</li>
+      <li><strong>Answer ratings:</strong> A Yes or No rating records the vote and day. For a No rating, staff can also see the rewritten question and a scrubbed copy of the answer after the question rewrite succeeds. If the rewrite is skipped or unavailable, only the vote and day are retained. These records omit your account and IP address. Messages that trigger the crisis, assault, emergency, or unethical-topic filters are excluded from these records.</li>
+      <li><strong>Aggregate usage metrics:</strong> CSUBot maintains internal daily aggregate counts (unique active users via 30-day expiring one-way tokens, topic counts, and response times) so staff can monitor service quality and capacity, without linking any user account to individual questions.</li>
+      <li><strong>Protect your FERPA &amp; personal records:</strong> Automated scrubbing cannot detect every human name. <strong>Do not type your full name, Student ID, Social Security number, grades, medical details, or confidential personal information</strong> into chat.</li>
+    </ul>
+  </section>
+
+  <section class="legal-section">
+    <h2>4. Accounts, Passwords, Cookies &amp; IP Addresses</h2>
+    <p>In accordance with California Government Code § 11015.5 and the California Information Practices Act, CSUBot collects only the minimum technical data needed to operate securely:</p>
+    <ul>
+      <li><strong>Account credentials:</strong> Your email address, account role/status, and a <code>bcrypt</code> salted password hash. <strong>Do not reuse your myCSUB / NetID password</strong> — choose a separate password for CSUBot.</li>
+      <li><strong>Strictly necessary cookie:</strong> One signed, <code>HttpOnly</code> session cookie (<code>csubot_session</code>, 8-hour lifetime) used solely to keep you signed in and protect forms against Cross-Site Request Forgery (CSRF). CSUBot sets no tracking, analytics, or third-party cookies.</li>
+      <li><strong>IP addresses:</strong> Failed and successful sign-in attempts temporarily check your client IP address for <strong>15 minutes</strong> solely to block automated password guessing, after which expired attempt records are automatically purged. Staff and admin edits to campus knowledge files and FAQs record the editor's account, timestamp, and IP address in an internal security audit log.</li>
+    </ul>
+  </section>
+</main>
+<script src="session-history.js" data-session="__CHAT_SESSION__"></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>CSUBot — Admin</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="csubot.css"/>
+  <link rel="stylesheet" href="panel.css"/>
+</head>
+<body class="panel-body">
+<a class="skip-link" href="#mainContent">Skip to main content</a>
+<header>
+  <div class="header-title">CSU<span>Bot</span> Admin</div>
+  <div class="header-actions">
+    <a class="config-btn" href="__PREFIX__/staff"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>Knowledge</a>
+    <a class="config-btn" href="__PREFIX__/analytics"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Analytics</a>
+    <a class="config-btn" href="__PREFIX__/"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat</a>
+    <a class="config-btn" href="__PREFIX__/privacy"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Privacy &amp; Terms</a>
+    <button type="button" class="config-btn" data-theme-toggle aria-pressed="false" aria-label="Switch to dark mode"><svg class="icon-moon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg class="icon-sun" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg><span class="theme-label">Dark</span></button>
+    <form method="POST" action="__PREFIX__/logout" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="__CSRF__"/>
+      <button type="submit" class="config-btn"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Sign out</button>
+    </form>
+  </div>
+</header>
+<main id="mainContent" class="panel">
+  <h1>Manage accounts</h1>
+  <p class="lede">Approve or deny new student and staff requests. Ban an approved account to block chat and staff tools. Admins cannot be banned.</p>
+  <div class="__FLASH_CLASS__" role="status">__FLASH__</div>
+
+  <h2>Pending</h2>
+  <div class="table-wrap accounts-scroll">__PENDING__</div>
+
+  <h2>Password reset requests</h2>
+  <div class="table-wrap accounts-scroll">__RESETS__</div>
+
+  <h2>All accounts</h2>
+  <div class="table-wrap accounts-scroll">__ALL__</div>
+
+  <h2>Staff activity &amp; knowledge audit log</h2>
+  <p class="lede">Every edit to campus knowledge files and FAQs, with the staff member's email, IP address, and exact line-by-line diff. If a staff account enters wrong information or is compromised, revert its edits below and ban the account above.</p>
+  __STAFF_AUDIT__
+</main>
+<script src="session-history.js" data-session="__CHAT_SESSION__"></script>
+</body>
+</html>
