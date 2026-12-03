@@ -49,14 +49,17 @@ class Typos(unittest.TestCase):
         ]:
             self.assertIn(expected, files(question), question)
 
-    def test_unknown_word_gate_distinguishes_typos_from_valid_out_of_scope_words(self):
-        # Valid English out-of-scope questions and CSUB acronyms must NOT trigger the LLM spell-fixer.
-        for clean in ['What is the capital of France?', 'Does CSUB have childcare on campus?',
-                      'Who is the president of CSUB?', 'What is GWAR and CAEN at myCSUB?']:
+    def test_only_questions_the_knowledge_base_fully_recognizes_skip_the_spell_fixer(self):
+        # Every word is known to the knowledge base (CSUB acronyms and Spanish included): nothing to correct.
+        for clean in ['When does the library close on Friday?', 'How do I apply for financial aid?',
+                      'What is GWAR and CAEN at myCSUB?', '¿Cuándo abre la biblioteca?']:
             self.assertFalse(rag.has_unknown_words(clean), clean)
-        # Heavy texting shorthand / garbled spelling DOES trigger the fallback gate.
+        # Heavy texting shorthand / garbled spelling is sent to the spell-fixer.
         for garbled in ['hw mch is tution fr 12 unts', 'whr cn i gt fnaid', 'i wnt 2 kil myslf']:
             self.assertTrue(rag.has_unknown_words(garbled), garbled)
+        # Before: these passed for English ("tut" + "ion", "bookstor" + "e", "din" + "ning") and were never corrected.
+        for lookalike in ['how much is tution', 'were is the bookstor', 'dinning hours']:
+            self.assertTrue(rag.has_unknown_words(lookalike), lookalike)
 
     def test_real_words_are_not_bent_into_known_ones(self):
         known = rag.document_frequency(rag.load_chunks())

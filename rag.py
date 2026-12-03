@@ -25,7 +25,6 @@ SYNONYM_WEIGHT = 0.5
 TITLE_BOOST = 1.5
 TYPO_WEIGHT = 0.8
 FOLLOW_UP_WEIGHT = 0.5
-SPELL_FIX_SCORE_FLOOR = 5.0
 MAX_CHUNK_CHARS = 1800
 MAX_CONTEXT_TOKENS = 850
 SAFETY_FILE = 'safety.md'
@@ -569,7 +568,12 @@ def correct_typo(token, known):
 
 
 def has_unknown_words(query):
-    """True when `query` contains unrecognized tokens worth sending to the spell-fixer."""
+    """True when `query` has a word the knowledge base does not recognize.
+
+    Such a question has its spelling corrected before it is answered. The
+    English dictionary is deliberately not consulted: misspellings that pass
+    for real words ('tution', 'bookstor', 'dinning') must still be corrected.
+    """
     _chunks, known, _idf = _cached_index(_db_stamp())
     for raw in TOKEN_RE.findall(plain(query or '')):
         w = raw.strip("'")
@@ -581,8 +585,7 @@ def has_unknown_words(query):
                 or w in PROTECTED_TERMS or s in PROTECTED_TERMS
                 or w in known or s in known
                 or w in SYNONYMS or s in SYNONYMS
-                or bool(spanish_meaning(w)) or bool(spanish_meaning(s))
-                or _is_valid_english(w) or _is_valid_english(s)):
+                or bool(spanish_meaning(w)) or bool(spanish_meaning(s))):
             continue
         return True
     return False
@@ -829,16 +832,6 @@ def _query_weights(query, known, previous=None):
                 weights.setdefault(t, w * decay)
             decay *= 0.7
     return weights
-
-
-def needs_spell_fix(query, previous=None):
-    """True when `query` has unrecognized tokens and Stage 1 retrieval scored weakly."""
-    if not has_unknown_words(query):
-        return False
-    chunks, known, idf = _cached_index(_db_stamp())
-    weights = _query_weights(query, known, previous)
-    best = max((score_chunk(weights, c, idf) for c in chunks), default=0.0)
-    return best < SPELL_FIX_SCORE_FLOOR
 
 
 def retrieve(query, k=MAX_CHUNKS, previous=None):

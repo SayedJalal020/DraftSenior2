@@ -38,8 +38,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from rag import (
     MAX_CHUNK_CHARS, SAFETY_FILE, build_context, estimate_tokens,
-     is_missing_info, is_no_answer, long_sections, missing_safety_sections,
-    needs_spell_fix, refresh_knowledge, safety_reply, unethical_reply,
+    has_unknown_words, is_missing_info, is_no_answer, long_sections,
+    missing_safety_sections, refresh_knowledge, safety_reply, unethical_reply,
 )
 
 OLLAMA_HOST = os.environ.get('CSUBOT_OLLAMA', 'http://127.0.0.1:11434').rstrip('/')
@@ -64,6 +64,7 @@ MAX_BODY_BYTES = 1024 * 1024
 LOG_UNANSWERED = os.environ.get('CSUBOT_LOG_UNANSWERED', '1') != '0'
 LLM_SCRUB = os.environ.get('CSUBOT_LLM_SCRUB', '1') != '0'
 LLM_SPELL_FIX = os.environ.get('CSUBOT_SPELL_FIX', '1') != '0'
+SPELL_FIX_MAX_CHARS = 400   # longer messages are answered as typed
 _REAL_REQUESTS_POST = requests.post
 
 UNANSWERED_KEPT = 500
@@ -807,10 +808,12 @@ def _ollama_complete(system_prompt, user_text, num_ctx=512, num_predict=50, time
             timeout=timeout,
         )
         res.raise_for_status()
-        reply = ((res.json().get('message') or {}).get('content') or '').strip()
+        data = res.json()
+        reply = ((data.get('message') or {}).get('content') or '').strip()
     except Exception:
         return None
-    if not reply:
+    # A reply cut off at num_predict is incomplete, so it is not used.
+    if not reply or data.get('done_reason') == 'length':
         return None
     return reply.splitlines()[0].strip().strip('"').strip("'") or None
 
@@ -2381,7 +2384,14 @@ _SPELL_FIX_PROMPT = (
 
 
 def fix_query_spelling(query):
-    line = _ollama_complete(_SPELL_FIX_PROMPT, (query or '')[:400], num_ctx=384, num_predict=50, timeout=10)
+    """`query` with its spelling corrected, or None when there is no usable correction."""
+    text = ' '.join((query or '').split())
+    if not text or len(text) > SPELL_FIX_MAX_CHARS:
+        return None
+    # Leave room for the whole question to come back. The context size matches
+    # the chat call because Ollama can reload a model when that size changes.
+    line = _ollama_complete(_SPELL_FIX_PROMPT, text, num_ctx=NUM_CTX,
+                            num_predict=2 * estimate_tokens(text) + 20, timeout=10)
     return line[:MAX_MSG_LEN] if line else None
 
 
@@ -2433,8 +2443,10 @@ def chat():
     system_prompt, sources = build_context(user_query, prev_queries)
     llm_messages = list(messages)
 
+    # Correct the spelling before answering whenever a word is unfamiliar; the
+    # corrected question is then the one that is looked up and answered.
     if (LLM_SPELL_FIX
-            and needs_spell_fix(user_query, prev_queries)
+            and has_unknown_words(user_query)
             and (requests.post is _REAL_REQUESTS_POST or getattr(requests.post, 'allow_spell_fix', False))):
         fixed_query = fix_query_spelling(user_query)
         if fixed_query and fixed_query.lower() != user_query.lower():

@@ -873,14 +873,15 @@ class Chat(Base):
         self.assertNotIn('11435', raw)
         self.assertIn('unexpected error', json.loads(raw)['error'].lower())
 
-    def test_hybrid_spell_fix_fallback_rescues_heavy_shorthand_and_skips_clean_english(self):
+    def test_spelling_is_fixed_before_answering_unless_every_word_is_recognized(self):
         calls = []
 
         class HybridMock:
             allow_spell_fix = True
 
-            def __init__(self, fixed_text):
+            def __init__(self, fixed_text, done_reason='stop'):
                 self.fixed_text = fixed_text
+                self.done_reason = done_reason
 
             def __call__(self, url, json=None, stream=None, timeout=None):
                 calls.append((bool(stream), json))
@@ -890,15 +891,18 @@ class Chat(Base):
                         def raise_for_status(self):
                             pass
                         def json(self):
-                            return {'message': {'content': outer.fixed_text}}
+                            return {'message': {'content': outer.fixed_text}, 'done_reason': outer.done_reason}
                     return SpellResp()
                 return FakeOllama('Tuition is $3,419 per semester.')(url, json=json, stream=stream, timeout=timeout)
 
-        # 1. Valid out-of-scope English ("Does CSUB have childcare?") makes ONLY 1 Ollama call (no spell-fix).
-        csubot.requests.post = HybridMock('Does CSUB have childcare?')
-        r1 = self.chat([{'role': 'user', 'content': 'Does CSUB have childcare?'}], token=self.csrf)
+        def asked():
+            return calls[-1][1]['messages'][-1]['content']
+
+        # 1. Every word is one the knowledge base recognizes: ONLY 1 Ollama call (no spell-fix).
+        csubot.requests.post = HybridMock('When does the library close on Friday?')
+        r1 = self.chat([{'role': 'user', 'content': 'When does the library close on Friday?'}], token=self.csrf)
         r1.get_data()
-        self.assertEqual([is_stream for is_stream, _ in calls], [True], 'no spell-fix call on valid English')
+        self.assertEqual([is_stream for is_stream, _ in calls], [True], 'no spell-fix call when every word is known')
 
         # 2. Heavily abbreviated typing ("hw mch tuitn 12 unts") triggers spell-fix -> rescues financial-aid.md!
         calls.clear()
@@ -915,6 +919,34 @@ class Chat(Base):
         lines3 = self.lines(r3)
         self.assertEqual([is_stream for is_stream, _ in calls], [False], 'chat model never called after safety rescue')
         self.assertTrue(lines3[0]['safety'])
+
+        # 4. Before: "tution" passed for an English word, so it was never corrected, nothing was found,
+        #    and the question landed in the staff unanswered queue. Now the corrected question is answered.
+        calls.clear()
+        csubot.requests.post = HybridMock('How much is tuition?')
+        r4 = self.chat([{'role': 'user', 'content': 'how much is tution'}], token=self.csrf)
+        lines4 = self.lines(r4)
+        self.assertEqual([is_stream for is_stream, _ in calls], [False, True])
+        self.assertIn('financial-aid.md', [s['file'] for s in lines4[0]['sources']])
+        self.assertEqual(asked(), 'How much is tuition?')
+        self.assertEqual(calls[0][1]['options']['num_ctx'], csubot.NUM_CTX, 'same context size as the chat call')
+
+        # 5. A correction cut off at the token limit would drop part of the question, so it is not used.
+        calls.clear()
+        whole = 'how much is tution and wat does a parkng permit cost'
+        csubot.requests.post = HybridMock('How much is tuition', done_reason='length')
+        self.chat([{'role': 'user', 'content': whole}], token=self.csrf).get_data()
+        self.assertEqual([is_stream for is_stream, _ in calls], [False, True])
+        self.assertEqual(asked(), whole)
+
+        # 6. A message longer than the spell-fixer reads is answered as typed, not shortened.
+        calls.clear()
+        long_question = 'how much is tution ' + 'and the dorms ' * 30
+        self.assertGreater(len(long_question), csubot.SPELL_FIX_MAX_CHARS)
+        csubot.requests.post = HybridMock('How much is tuition?')
+        self.chat([{'role': 'user', 'content': long_question}], token=self.csrf).get_data()
+        self.assertEqual([is_stream for is_stream, _ in calls], [True])
+        self.assertEqual(asked(), long_question)
 
     def test_busy_reply_when_every_slot_is_taken(self):
         csubot._chat_slots = threading.BoundedSemaphore(1)
