@@ -7,8 +7,10 @@ asks the way students do: reworded, misspelled, in Spanish, as follow-ups, on
 topics the knowledge base does not cover, and about personal safety.
 
 Each row says what should happen (`expect`):
-    answer   the right knowledge file is found (`sources`, any one of a|b)
-             and the bot does not say "I do not have that information"
+    answer   the right knowledge file is found (`sources`, any one of a|b),
+             its section is in the prompt the model gets, not only in the
+             search result, and the bot does not say "I do not have that
+             information"
     decline  the bot says it does not have that information
     safety   the fixed reply from knowledge/safety.md is sent, not the model
 
@@ -60,7 +62,10 @@ def check(row, answers):
     elif safety:
         problems.append('safety reply triggered on an ordinary question')
 
-    chunks = rag.retrieve(question, previous=previous)
+    # Count only the sections that reach the model. A section that was retrieved but left out
+    # of the prompt by the context budget does not help the student.
+    in_prompt = {(s['file'], s['title']) for s in rag.build_context(question, previous)[1]}
+    chunks = [c for c in rag.retrieve(question, previous=previous) if (c['source'], c['title']) in in_prompt]
     found = [c['source'] for c in chunks]
     if expect == 'answer':
         wanted = set(filter(None, row.get('sources', '').split('|')))

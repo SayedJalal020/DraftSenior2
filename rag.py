@@ -1343,14 +1343,50 @@ def _fit(text):
     return cut.rstrip()
 
 
+def _excerpt(text, weights, budget, idf=None):
+    """
+    The heading of a section and as many of its lines as fit in `budget` tokens.
+
+    Lines that share a word with the question (`weights`, as retrieve() builds them) are taken
+    first, the rest from the top down, and the lines kept stay in their order. Returns '' when
+    the heading and one line do not fit.
+    """
+    heading, *body = [line for line in text.split('\n') if line.strip()]
+    idf = idf or {}
+    scores = []
+    for line in body:
+        terms = set(tokenize(line))
+        scores.append(sum(w * idf.get(t, 1.0) for t, w in weights.items() if t in terms))
+    kept = []
+    for index in sorted(range(len(body)), key=lambda i: (-scores[i], i)):
+        trial = sorted(kept + [index])
+        if estimate_tokens('\n'.join([heading] + [body[i] for i in trial])) <= budget:
+            kept = trial
+    if not kept:
+        return ''
+    return '\n'.join([heading] + [body[i] for i in kept])
+
+
 def build_context(query, previous=None, today=None):
     parts, sources, used = [], [], 0
+    weights = idf = None
     for c in retrieve(query, previous=previous):
         text = _fit(annotate_dates(c['text'], today))
         size = estimate_tokens(text)
+        label = f'{c["source"]} — {c["title"]}'
         if parts and used + size > MAX_CONTEXT_TOKENS:
-            continue
-        parts.append(f'[{c["source"]} — {c["title"]}]\n{text}')
+            # The section does not fit whole in what is left of the budget. Before, it was left
+            # out, even when it held the answer. Now its heading and the lines that fit go in,
+            # the lines that match the question first, and the label says it was shortened.
+            if weights is None:
+                _chunks, known, idf = _cached_index(_db_stamp())
+                weights = _query_weights(query, known, previous)
+            text = _excerpt(text, weights, MAX_CONTEXT_TOKENS - used, idf)
+            if not text:
+                continue
+            size = estimate_tokens(text)
+            label += ', shortened'
+        parts.append(f'[{label}]\n{text}')
         used += size
         sources.append({
             'title': c['title'],

@@ -616,6 +616,110 @@ class RefusalRule(unittest.TestCase):
         self.assertEqual(refused, {'U01', 'U03', 'U09'})
 
 
+class ContextBudget(unittest.TestCase):
+    """A section that does not fit whole in the context budget is cut down, not left out."""
+
+    # Date notes change the size of calendar sections, so the days are fixed.
+    DAYS = [datetime.date(2026, 12, 6), datetime.date(2026, 11, 29), datetime.date(2026, 8, 1)]
+
+    def context_of(self, prompt):
+        return prompt.split('CONTEXT:\n', 1)[1].split('\n\n' + rag.SAFETY_CONTACTS_HEADING, 1)[0]
+
+    def test_the_spring_section_reaches_the_prompt_for_when_does_spring_semester_start(self):
+        """Before: two long sections ranked first and the Spring 2027 section, third, was left out."""
+        question = 'when does spring semester start'
+        self.assertIn('Spring 2027 semester', [c['title'] for c in rag.retrieve(question)])
+        for today in self.DAYS:
+            prompt, sources = rag.build_context(question, today=today)
+            self.assertIn('Spring 2027 semester', [s['title'] for s in sources], today)
+            context = self.context_of(prompt)
+            # The label tells the model that lines of this section were left out.
+            self.assertIn('[calendar.md — Spring 2027 semester, shortened]\n## Spring 2027 semester', context, today)
+            self.assertIn('- First day of classes: January 25, 2027', context, today)
+
+    def test_no_needed_section_is_left_out_of_the_prompt(self):
+        """For every benchmark and held-out question, a section from the expected file is in the prompt."""
+        sys.path.insert(0, os.path.join(ROOT, 'finetune', 'data'))
+        import eval_retrieval
+        for today in self.DAYS:
+            for row in csv_questions('questions.csv'):
+                _prompt, sources = rag.build_context(row['question'], today=today)
+                expected = eval_retrieval.EXPECTED[int(row['id'])]
+                self.assertTrue(expected & {s['file'] for s in sources}, (today, row['question']))
+            for row in csv_questions('heldout_questions.csv'):
+                if row['expect'] != 'answer':
+                    continue
+                _prompt, sources = rag.build_context(row['question'], row.get('previous') or None, today=today)
+                wanted = set(filter(None, row['sources'].split('|')))
+                in_prompt = [s for s in sources if s['file'] in wanted]
+                self.assertTrue(in_prompt, (today, row['question']))
+                sections = [s.strip().lower() for s in (row.get('section') or '').split('|') if s.strip()]
+                if sections:
+                    titles = [s['title'].lower() for s in in_prompt]
+                    self.assertTrue(any(w in t for w in sections for t in titles), (today, row['question'], titles))
+
+    def test_every_retrieved_section_reaches_the_prompt_on_the_day_of_the_audit(self):
+        """On 2026-12-06 the audit found nine questions that lost a section. A section can still be
+        left out on another day, when not even its heading and one line fit in what is left."""
+        today = self.DAYS[0]
+        shortened = 0
+        for name in ['questions.csv', 'heldout_questions.csv']:
+            for row in csv_questions(name):
+                previous = row.get('previous') or None
+                retrieved = [c['title'] for c in rag.retrieve(row['question'], previous=previous)]
+                prompt, sources = rag.build_context(row['question'], previous, today=today)
+                self.assertEqual([s['title'] for s in sources], retrieved, row['question'])
+                shortened += ', shortened]' in prompt
+        self.assertEqual(shortened, 7, 'three benchmark and four held-out questions get a shortened section')
+
+    def test_the_context_stays_inside_the_budget(self):
+        for today in self.DAYS:
+            for name in ['questions.csv', 'heldout_questions.csv']:
+                for row in csv_questions(name):
+                    prompt, sources = rag.build_context(row['question'], row.get('previous') or None, today=today)
+                    if not sources:
+                        continue
+                    # The budget counts the section text, not the "[file — title]" line above each section.
+                    sections = re.sub(r'(?m)^\[[^\]\n]+ — [^\]\n]+\]\n', '', self.context_of(prompt))
+                    self.assertLessEqual(rag.estimate_tokens(sections), rag.MAX_CONTEXT_TOKENS,
+                                         (today, row['question']))
+
+    def test_sections_that_fit_are_passed_whole(self):
+        question = 'What are the library hours?'
+        today = datetime.date(2026, 11, 29)
+        context = self.context_of(rag.build_context(question, today=today)[0])
+        chunks = rag.retrieve(question)
+        self.assertTrue(chunks)
+        for chunk in chunks:
+            self.assertIn(rag._fit(rag.annotate_dates(chunk['text'], today)), context)
+
+    def test_a_cut_section_keeps_its_heading_and_the_lines_that_match_the_question_in_order(self):
+        text = '## Spring 2027 semester\n' + '\n'.join([
+            '- Martin Luther King, Jr. Day (campus closed): January 18, 2027',
+            '- All faculty due on campus: January 20, 2027',
+            '- First day of classes: January 25, 2027',
+            '- Last day to add classes: February 3, 2027',
+            '- Cesar Chavez Day (campus closed): March 31, 2027',
+            '- Last day of classes: May 14, 2027',
+            '- Examination period: May 15–21, 2027',
+            '- Commencement: May 22, 2027',
+            '- Grades due: May 26, 2027',
+        ])
+        weights = {'commencement': 1.0, 'ceremony': 0.5}
+        cut = rag._excerpt(text, weights, 60)
+        lines = cut.split('\n')
+        self.assertEqual(lines[0], '## Spring 2027 semester')
+        self.assertIn('- Commencement: May 22, 2027', lines)          # the eighth line, kept first
+        self.assertLessEqual(rag.estimate_tokens(cut), 60)
+        self.assertGreater(len(lines), 2, 'the room that is left is filled with other lines')
+        body = text.split('\n')
+        self.assertEqual(lines, [line for line in body if line in lines], 'lines keep their order')
+        # Nothing but the heading would fit: the section is left out, as before.
+        self.assertEqual(rag._excerpt(text, weights, 12), '')
+        # A budget that holds everything returns everything.
+        self.assertEqual(rag._excerpt(text, weights, 10000), text)
+
+
 class Prompt(unittest.TestCase):
     def test_the_date_is_in_the_prompt(self):
         prompt = rag.build_system_prompt('When are finals?', today=datetime.date(2026, 11, 29))
@@ -644,17 +748,22 @@ class Prompt(unittest.TestCase):
 
     def test_the_prompt_always_leaves_room_for_the_chat(self):
         """However the knowledge base grows, the system prompt stays inside its share of the context."""
-        # The safety contacts are in every prompt, outside the budget for knowledge sections.
+        # The safety contacts are in every prompt, outside the budget for knowledge sections. So are
+        # the "[file — title]" line above each section, the TODAY line and the CONTEXT heading. 80
+        # tokens cover them (60 before a shortened section could fill the budget to its last line).
         limit = (rag.estimate_tokens(rag.SYSTEM_PREAMBLE) + rag.estimate_tokens(rag.safety_contacts())
-                 + rag.MAX_CONTEXT_TOKENS + 60)
+                 + rag.MAX_CONTEXT_TOKENS + 80)
         # The largest system prompt takes at most four fifths of the default 2048-token window,
         # which leaves at least 410 tokens for the question and the answer.
         self.assertLessEqual(limit, 2048 * 4 // 5)
+        questions = ['What are the library hours?', 'Can I graduate with a D?',
+                     'How do I apply for financial aid?', 'parking permit cost visitor daily',
+                     'When are final exams scheduled for Fall 2026?', 'when does spring semester start']
+        questions += [row['question'] for name in ['questions.csv', 'heldout_questions.csv']
+                      for row in csv_questions(name)]
         # Dates are the most expensive text, and most of all when none has passed yet.
-        for today in [datetime.date(2026, 11, 29), datetime.date(2026, 8, 1)]:
-            for question in ['What are the library hours?', 'Can I graduate with a D?',
-                             'How do I apply for financial aid?', 'parking permit cost visitor daily',
-                             'When are final exams scheduled for Fall 2026?', 'when does spring semester start']:
+        for today in [datetime.date(2026, 11, 29), datetime.date(2026, 8, 1), datetime.date(2026, 8, 12)]:
+            for question in questions:
                 size = rag.estimate_tokens(rag.build_system_prompt(question, today=today))
                 self.assertLessEqual(size, limit, question)
 
