@@ -1723,6 +1723,49 @@ class NoticeTextMatchesTheCode(Base):
         self.assertEqual({r['anon_token'] for r in stored}, tokens)
 
 
+class IgnoreFile(unittest.TestCase):
+    """What CSUBot creates while it runs (the database, the secret, backups, logs) must not be committed."""
+
+    PATTERNS = ['csubot.db*', 'backups/', 'knowledge_history/', '.csubot_secret', '.csubot_smtp',
+                '*.log', '*.pid', '.venv/', '__pycache__/', 'runtime/']
+    RUN_TIME_NAMES = [
+        'csubot.db', 'csubot.db-wal', 'csubot.db-shm',              # the database (app.py DB_PATH)
+        'backups/csubot-20261206.db',                               # its daily copies (app.py backup_db)
+        'knowledge_history/library.md', 'knowledge_history/changes.log',
+        '.csubot_secret', '.csubot_smtp',                           # secrets read by run_hpc.sh
+        'run_hpc.log', '.run_hpc.pid', 'ollama_hpc.log', '.ollama_hpc.pid',
+        '.venv/bin/python', '__pycache__/app.cpython-39.pyc', 'tests/__pycache__/test_app.cpython-39.pyc',
+        'runtime/csubot.db',
+    ]
+    SOURCE_NAMES = ['.gitignore', 'app.py', 'rag.py', 'run_hpc.sh', 'ollama_hpc.sh', 'requirements.txt',
+                    'privacy.html', 'knowledge/safety.md', 'tests/test_app.py', 'odin/proxy.php',
+                    'finetune/data/questions.csv', 'finetune/benchmark-results/rag_qwen35_9b.csv']
+
+    def git(self, *args):
+        return subprocess.run(('git',) + args, cwd=ROOT, capture_output=True, text=True, timeout=30)
+
+    def test_the_ignore_file_lists_every_run_time_name(self):
+        path = os.path.join(ROOT, '.gitignore')
+        self.assertTrue(os.path.isfile(path), 'no .gitignore in the repository')
+        with open(path, encoding='utf-8') as f:
+            patterns = [line.strip() for line in f if line.strip() and not line.startswith('#')]
+        for pattern in self.PATTERNS:
+            self.assertIn(pattern, patterns)
+
+    def test_git_ignores_the_run_time_files_and_no_source_file(self):
+        if not os.path.isdir(os.path.join(ROOT, '.git')) or not shutil.which('git'):
+            self.skipTest('not a git checkout')
+        for name in self.RUN_TIME_NAMES:
+            run = self.git('check-ignore', '-v', '--no-index', name)
+            self.assertEqual(run.returncode, 0, f'{name} is not ignored')
+            self.assertTrue(run.stdout.startswith('.gitignore:'), f'{name} is ignored only on this machine: {run.stdout}')
+        for name in self.SOURCE_NAMES:
+            self.assertEqual(self.git('check-ignore', '-q', '--no-index', name).returncode, 1, f'{name} is ignored')
+        tracked_and_ignored = self.git('ls-files', '--cached', '--ignored', '--exclude-per-directory=.gitignore')
+        self.assertEqual(tracked_and_ignored.returncode, 0, tracked_and_ignored.stderr)
+        self.assertEqual(tracked_and_ignored.stdout.strip(), '', 'a tracked file matches the ignore file')
+
+
 class Hardening(Base):
     def test_database_file_is_owner_only(self):
         self.assertEqual(oct(os.stat(csubot.DB_PATH).st_mode & 0o777), '0o600')

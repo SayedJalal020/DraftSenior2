@@ -1,0 +1,21 @@
+# What CSUBot creates while it runs. None of it belongs in the repository.
+
+# The SQLite database, its WAL files, and the daily copies (app.py: DB_PATH, backup_db)
+csubot.db*
+backups/
+
+# Earlier versions of knowledge files and the change log (app.py: HISTORY_DIR)
+knowledge_history/
+
+# Secrets read by run_hpc.sh
+.csubot_secret
+.csubot_smtp
+
+# Logs and process-id files of run_hpc.sh and ollama_hpc.sh
+*.log
+*.pid
+
+# Local Python environment, bytecode, and scratch folder
+.venv/
+__pycache__/
+runtime/
