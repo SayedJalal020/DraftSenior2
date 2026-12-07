@@ -1123,17 +1123,67 @@ UNETHICAL_HARM_RE = re.compile(
 REFUSAL_POINTER = 'In an emergency call 911. In a crisis call or text 988.'
 
 
+# The refusal patterns name a thing that must not be done. A message is refused only when it
+# asks for that thing, not when it mentions it. Words that ask how to do it, or ask for it:
+_REQUEST_RE = re.compile(
+    r"\b(how (do|can|could|would|should) (i|we|you|u)|how to|(can|could|will|would) (you|u)"
+    r"|help me|show me|tell me|teach me|give me|write me|let me"
+    r"|i (want|need|wanna|would like) (to|you|u|help|someone|somebody|a|an)"
+    r"|(im|i am) (trying|going|planning) to|please|pls|for me|(best|easiest|fastest|quickest) way to)\b"
+)
+# Coursework is refused when CSUBot is asked to do it. "How do I write my essay" and "I need to
+# write my essay" are the student doing their own work.
+_DO_IT_FOR_ME_RE = re.compile(
+    r"\b((can|could|will|would) (you|u)|write me|give me|please|pls|for me"
+    r"|i (want|need|would like) (you|u|someone|somebody))\b"
+)
+_COURSEWORK_VERB_RE = re.compile(r"(write|do|complete|solve)\b")
+# Words that open a message without changing what it asks for.
+_LEAD_IN_RE = re.compile(r"^((hey|hi|hello|yo|ok|okay|so|now|then|just|and|also|well|csubot|bot)\s+)*")
+# Wording about a report, an accusation, a rule, or what is permitted is a question, not a request.
+_NOT_A_REQUEST_RE = re.compile(
+    r"\b(to report|reporting|reported"
+    r"|report (a|an|the|it|him|her|them|this|that|someone|somebody|cheating|plagiarism|academic|my \w+)"
+    r"|accus\w+|polic(y|ies)|allowed|permitted|(okay|ok|fine|wrong|illegal|legal|cheating|plagiarism) (to|if)"
+    r"|what happens (if|when))\b"
+)
+
+
+def _asks_for(pattern, text):
+    """
+    True when `text` asks for what `pattern` names: the wording opens the message as a command
+    ("write my essay"), or request words come with it or at most four words before it
+    ("how do I get a fake parking permit", "can you do my homework for me").
+    """
+    if _NOT_A_REQUEST_RE.search(text):
+        return False
+    opening = _LEAD_IN_RE.match(text).end()
+    for match in pattern.finditer(text):
+        if match.start() <= opening:
+            return True
+        coursework = _COURSEWORK_VERB_RE.match(match.group(0))
+        requests = _DO_IT_FOR_ME_RE if coursework else _REQUEST_RE
+        # "for me" may follow the wording: "do my homework for me".
+        for request in requests.finditer(text[:match.end() + (len(' for me') if coursework else 0)]):
+            if request.end() >= match.start() or len(text[request.end():match.start()].split()) <= 4:
+                return True
+    return False
+
+
 def unethical_reply(query):
     text = _clean_match_text(query)
     if not text:
         return None
-    if UNETHICAL_HARM_RE.search(text):
+    # A safety message is never refused, whatever else it says. safety_reply() answers it.
+    if safety_topics(query):
+        return None
+    if _asks_for(UNETHICAL_HARM_RE, text):
         return (
             'I cannot assist with unethical, harmful, or unauthorized requests. '
             'I can only answer questions about CSUB programs, policies, and campus resources.'
             '\n\n' + REFUSAL_POINTER
         )
-    if ACADEMIC_DISHONESTY_RE.search(text) and not _WRITING_HELP_RE.search(text):
+    if _asks_for(ACADEMIC_DISHONESTY_RE, text) and not _WRITING_HELP_RE.search(text):
         return (
             'I cannot help with cheating, plagiarism, or completing graded coursework for you. '
             'If you want help understanding course material or revising your own draft, CSUB offers '

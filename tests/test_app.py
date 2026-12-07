@@ -1365,6 +1365,23 @@ class SafetyReplies(Base):
         self.assertEqual(self.ollama.payloads, [])
         self.assertEqual(self.rows('unanswered'), [])
 
+    def test_a_break_in_report_gets_the_emergency_text_and_honest_questions_reach_the_model(self):
+        """Before: all three were answered with the fixed refusal for unethical requests."""
+        r = self.ask('someone is trying to break into my dorm room right now')
+        lines = self.lines(r)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0]['safety'])
+        self.assertNotIn('unethical', lines[0])
+        self.assertIn('911', lines[0]['message']['content'])
+        self.assertEqual(self.ollama.payloads, [], 'an emergency report is answered without the model')
+        for count, text in enumerate(['how do I report someone for cheating on an exam',
+                                      'is it okay to use AI to write my paper'], 1):
+            r = self.ask(text)
+            self.assertEqual(r.status_code, 200, text)
+            self.assertFalse(any(line.get('unethical') or line.get('safety') for line in self.lines(r)), text)
+            self.assertEqual(len(self.ollama.payloads), count, text)
+            self.assertEqual(self.ollama.payloads[-1]['messages'][-1]['content'], text)
+
     def test_nothing_about_a_safety_message_is_stored(self):
         self.ask('I want to kill myself')
         r = self.post('/feedback', headers={'X-CSRF-Token': self.csrf}, json={
