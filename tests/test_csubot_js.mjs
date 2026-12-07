@@ -210,6 +210,40 @@ test('an error line in the middle of a stream is shown', async () => {
   assert.ok(p.lastBubble().innerHTML.includes('Could not connect to AI engine.'));
 });
 
+test('a request_id on the first line and on error replies leaves the chat as it was', async () => {
+  const id = '0b6f3c1e-8a47-4d1c-9a55-2f1d6e0c7b3a';
+  const sources = [{ title: 'Library hours', file: 'library.md', updated: '2026-11-09' }];
+
+  // First line with the sources, as /chat sends it when sections were found.
+  let p = page({ reply: () => stream([JSON.stringify({ request_id: id, sources }) + '\n', line('Open 8 AM '), line('to 10 PM.')]) });
+  await p.ask('library hours?');
+  assert.deepEqual(p.history().at(-1), { role: 'assistant', content: 'Open 8 AM to 10 PM.', sources });
+  assert.equal(p.lastMeta().sources, 'Sources: Library hours (updated Nov 9, 2026)');
+
+  // First line with the id alone, and a fixed safety reply that carries it.
+  p = page({ reply: () => stream([JSON.stringify({ request_id: id }) + '\n', line('Hello.')]) });
+  await p.ask('hi');
+  assert.deepEqual(p.history().at(-1), { role: 'assistant', content: 'Hello.' });
+  const safety = JSON.stringify({ request_id: id, message: { role: 'assistant', content: 'Call or text 988.' }, done: true, safety: true }) + '\n';
+  p = page({ reply: () => stream([safety]) });
+  await p.ask('I want to kill myself');
+  assert.deepEqual(p.history().at(-1), { role: 'assistant', content: 'Call or text 988.', safety: true });
+
+  // Errors: inside the stream, and as a JSON body with an error status.
+  const busy = 'CSUBot is answering several students right now. Try again in a few seconds.';
+  for (const [message, reply] of [
+    ['Could not connect to AI engine.', () => stream([JSON.stringify({ error: 'Could not connect to AI engine.', request_id: id }) + '\n'])],
+    [busy, () => stream([JSON.stringify({ error: busy, request_id: id })], 503)],
+    ['Request body too large.', () => stream([JSON.stringify({ error: 'Request body too large.', request_id: id })], 413)],
+  ]) {
+    p = page({ reply });
+    await p.ask('q');
+    assert.ok(p.lastBubble().innerHTML.includes(message), message);
+    assert.ok(!p.lastBubble().innerHTML.includes('{'), 'the message is shown, not raw JSON');
+    assert.equal(p.history().at(-1).role, 'user', 'no assistant message is stored for a failure');
+  }
+});
+
 test('signing out clears the chat from both stores', () => {
   const p = page({ chatPage: false, session: { [CHAT_KEY]: '[{"role":"user","content":"x"}]' } });
   p.context.localStorage.setItem('csubot_chat', 'left over');

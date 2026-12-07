@@ -22,16 +22,15 @@
     "/health": {
       "get": {
         "tags": ["api"], "summary": "Service check", "security": [],
+        "description": "Open to anyone and probed by the Odin proxy. It says that the app is up and nothing more; the model name and the caller's address are on `/admin/health`.",
         "responses": {
           "200": {
             "description": "The app is running.",
             "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
             "content": {"application/json": {"schema": {
-              "type": "object", "required": ["client_ip", "model", "status"],
+              "type": "object", "required": ["status"],
               "properties": {
-                "status": {"type": "string", "enum": ["ok"]},
-                "model": {"type": "string", "example": "qwen3.5:9b"},
-                "client_ip": {"type": "string", "description": "The caller's address as the app sees it, after trusted proxies."}
+                "status": {"type": "string", "enum": ["ok"]}
               }
             }}}
           }
@@ -287,6 +286,27 @@
           {"$ref": "#/components/parameters/FlashText"}
         ],
         "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/admin/health": {
+      "get": {
+        "tags": ["admin"], "summary": "Service details for a signed-in admin",
+        "description": "The model in use and the address this request is seen as coming from, to check `CSUBOT_TRUSTED_PROXIES` behind NGINX and Odin. Every other caller is redirected.",
+        "responses": {
+          "200": {
+            "description": "The app is running. Sent with `Cache-Control: no-store`.",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["client_ip", "model", "status"],
+              "properties": {
+                "status": {"type": "string", "enum": ["ok"]},
+                "model": {"type": "string", "example": "qwen3.5:9b"},
+                "client_ip": {"type": "string", "description": "The caller's address as the app sees it, after trusted proxies."}
+              }
+            }}}
+          },
+          "302": {"$ref": "#/components/responses/Redirect"}
+        }
       }
     },
     "/admin/approve": {
