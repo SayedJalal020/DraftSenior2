@@ -1641,6 +1641,88 @@ class Analytics(Base):
         self.assertIn('Approved students', admin_view)
 
 
+class NoticeTextMatchesTheCode(Base):
+    """Four statements shown to users said something else than the code does."""
+
+    def privacy(self):
+        return self.get('/privacy', client=csubot.app.test_client()).get_data(as_text=True)
+
+    def analytics(self):
+        staff = csubot.app.test_client()
+        self.login('staff@csub.edu', client=staff)
+        return self.get('/analytics', client=staff).get_data(as_text=True)
+
+    def test_1_sign_in_attempts_are_deleted_at_the_next_attempt_not_after_15_minutes(self):
+        page = self.privacy()
+        # Before: "... for 15 minutes ..., after which expired attempt records are automatically purged."
+        self.assertNotIn('after which expired attempt records are automatically purged', page)
+        self.assertIn('Only failed attempts from the last <strong>15 minutes</strong> are counted', page)
+        self.assertIn('An older record is not removed when the 15 minutes end: '
+                      'it is deleted the next time a sign-in attempt is recorded', page)
+        self.assertEqual(csubot.LOCKOUT_SECONDS, 15 * 60)
+        # What the code does: an expired record is no longer counted, and stays until the next attempt.
+        expired = int(csubot.time.time()) - csubot.LOCKOUT_SECONDS - 60
+        with csubot.get_db() as conn:
+            conn.execute('INSERT INTO login_attempts (email, ip, success, attempted_at) VALUES (?, ?, 0, ?)',
+                         ('student@csub.edu', STUDENT_IP, expired))
+        self.assertEqual(tuple(csubot.recent_failures('student@csub.edu', STUDENT_IP)), (0, 0, 0))
+        self.assertEqual(len(self.rows('login_attempts')), 1, 'nothing purges it in the meantime')
+        self.login('staff@csub.edu', client=csubot.app.test_client(), ip=OTHER_IP)
+        stored = self.rows('login_attempts')
+        self.assertEqual([(r['email'], r['ip'], r['success']) for r in stored], [('staff@csub.edu', OTHER_IP, 1)])
+
+    def test_2_a_password_reset_request_stores_the_ip_address(self):
+        page = self.privacy()
+        self.assertIn('A password reset request for an approved account stores the IP address it came from', page)
+        self.assertIn('until the password is reset or changed, an administrator dismisses the request, '
+                      'or a newer request replaces it', page)
+        self.assertIn('counted per IP address in memory', page)
+        # What the code does.
+        anon = csubot.app.test_client()
+        self.post('/forgot-password', client=anon, headers={'X-Forwarded-For': STUDENT_IP},
+                  data={'email': 'student@csub.edu', 'csrf_token': self.token('/forgot-password', client=anon)})
+        self.assertEqual([r['ip'] for r in self.rows('password_resets')], [STUDENT_IP])
+        admin = csubot.app.test_client()
+        self.login('admin@csub.edu', client=admin)
+        self.post('/admin/reset-dismiss', client=admin, data={
+            'user_id': csubot.get_user_by_email('student@csub.edu')['id'],
+            'csrf_token': self.token('/admin', client=admin)})
+        self.assertEqual(self.rows('password_resets'), [])
+
+    def test_3_the_notice_tells_about_the_database_backups(self):
+        page = self.privacy()
+        # Before: the notice did not mention backups.
+        self.assertIn('<strong>Database backups:</strong>', page)
+        self.assertIn('on the first start or successful sign-in of a day', page)
+        self.assertIn(f'The {csubot.DB_BACKUPS_KEPT} most recent copies are kept', page)
+        self.assertIn('remains in the earlier copies until they are replaced', page)
+        self.assertEqual(csubot.DB_BACKUPS_KEPT, 14)
+
+    def test_4_the_active_account_token_is_the_same_every_day(self):
+        page = self.analytics()
+        # Before: "Active student counts use one-way daily tokens pruned after 30 days ..."
+        self.assertNotIn('daily tokens', page)
+        self.assertIn('one one-way token per account, the same on every day', page)
+        self.assertIn(f'rows older than {csubot.ACTIVE_DAYS_KEPT} days are deleted when a later chat is recorded', page)
+        self.assertEqual(csubot.ACTIVE_DAYS_KEPT, 30)
+        # What the code does: the day is not part of the token, so two days give one distinct token.
+        uid = csubot.get_user_by_email('student@csub.edu')['id']
+        real_today = csubot.today
+        try:
+            tokens = set()
+            days = [csubot._day_offset(2), csubot._day_offset(1)]
+            for day in days:
+                csubot.today = lambda day=day: day
+                tokens.add(csubot._anon_active_token(uid))
+                csubot.record_chat_analytics(uid, True, 'The library opens at 8 AM.', 'library.md', 10)
+        finally:
+            csubot.today = real_today
+        self.assertEqual(len(tokens), 1)
+        stored = self.rows('analytics_active')
+        self.assertEqual(sorted(r['day'] for r in stored), days)
+        self.assertEqual({r['anon_token'] for r in stored}, tokens)
+
+
 class Hardening(Base):
     def test_database_file_is_owner_only(self):
         self.assertEqual(oct(os.stat(csubot.DB_PATH).st_mode & 0o777), '0o600')
