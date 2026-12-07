@@ -2602,10 +2602,13 @@ class SignupDomains(Base):
 class Requirements(unittest.TestCase):
     """The pins stay at or above the releases that fixed published advisories."""
 
-    # Lowest release that fixes the advisory and still installs on Python 3.9.
+    # Lowest release that fixes every advisory published for the package. requests 2.33.0 and
+    # urllib3 2.7.0 and later need Python 3.10 or newer. urllib3 comes in through requests, which
+    # accepts every urllib3 from 1.26 on, so only a pin of its own keeps it at a fixed release.
     FIXED_IN = {
         'flask': '3.1.3',       # PYSEC-2026-2151
-        'requests': '2.32.4',   # PYSEC-2026-1872
+        'requests': '2.33.0',   # PYSEC-2026-1872 (fixed in 2.32.4), PYSEC-2026-2275 (2.33.0)
+        'urllib3': '2.8.0',     # PYSEC-2026-141, -142 (2.7.0); PYSEC-2026-4175, -4176, -4177 (2.8.0)
     }
 
     def test_pins_are_not_below_the_fixed_releases(self):
@@ -2620,8 +2623,9 @@ class Requirements(unittest.TestCase):
             return tuple(int(p) for p in version.split('.'))
 
         for name, fixed in self.FIXED_IN.items():
-            self.assertIn(name, pins, f'{name} must be pinned with ==')
-            self.assertGreaterEqual(parts(pins[name]), parts(fixed), f'{name}=={pins[name]} is below {fixed}')
+            with self.subTest(package=name):
+                self.assertIn(name, pins, f'{name} must be pinned with ==')
+                self.assertGreaterEqual(parts(pins[name]), parts(fixed), f'{name}=={pins[name]} is below {fixed}')
 
 
 class PrefixMode(unittest.TestCase):
