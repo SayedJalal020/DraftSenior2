@@ -2244,6 +2244,29 @@ class AccessMatrix(Base):
                       data={'user_id': self.ids['student'], 'role': role, 'csrf_token': student_csrf})
         self.assertEqual(self.rows('users'), before)
         self.assertEqual(self.login('chief@csub.edu', client=csubot.app.test_client()).headers['Location'], P + '/admin')
+class Requirements(unittest.TestCase):
+    """The pins stay at or above the releases that fixed published advisories."""
+
+    # Lowest release that fixes the advisory and still installs on Python 3.9.
+    FIXED_IN = {
+        'flask': '3.1.3',       # PYSEC-2026-2151
+        'requests': '2.32.4',   # PYSEC-2026-1872
+    }
+
+    def test_pins_are_not_below_the_fixed_releases(self):
+        pins = {}
+        with open(os.path.join(ROOT, 'requirements.txt'), encoding='utf-8') as f:
+            for line in f:
+                name, sep, version = line.split('#')[0].strip().partition('==')
+                if sep:
+                    pins[name.lower()] = version
+
+        def parts(version):
+            return tuple(int(p) for p in version.split('.'))
+
+        for name, fixed in self.FIXED_IN.items():
+            self.assertIn(name, pins, f'{name} must be pinned with ==')
+            self.assertGreaterEqual(parts(pins[name]), parts(fixed), f'{name}=={pins[name]} is below {fixed}')
 
 
 class PrefixMode(unittest.TestCase):
