@@ -2244,6 +2244,134 @@ class AccessMatrix(Base):
                       data={'user_id': self.ids['student'], 'role': role, 'csrf_token': student_csrf})
         self.assertEqual(self.rows('users'), before)
         self.assertEqual(self.login('chief@csub.edu', client=csubot.app.test_client()).headers['Location'], P + '/admin')
+class SignupDomains(Base):
+    """Sign-up can be limited to listed email domains (CSUBOT_SIGNUP_DOMAINS)."""
+
+    def setUp(self):
+        super().setUp()
+        self._real_domains = getattr(csubot, 'SIGNUP_DOMAINS', frozenset())
+        csubot.SIGNUP_DOMAINS = frozenset({'csub.edu'})
+
+    def tearDown(self):
+        csubot.SIGNUP_DOMAINS = self._real_domains
+        super().tearDown()
+
+    def signup(self, email):
+        client = csubot.app.test_client()
+        return self.post('/signup', client=client, data={
+            'email': email, 'password': 'long enough', 'role': 'student',
+            'csrf_token': self.token('/signup', client=client)})
+
+    def emails(self):
+        return {row['email'] for row in self.rows('users')}
+
+    def assert_created(self, r, email):
+        self.assertIn('/login', r.headers['Location'])
+        self.assertIn('Request+submitted', r.headers['Location'])
+        self.assertEqual(csubot.get_user_by_email(email)['status'], 'pending')
+
+    def assert_refused(self, r, before):
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/signup', r.headers['Location'])
+        self.assertIn('Sign-up+is+limited+to', r.headers['Location'])
+        self.assertEqual(self.emails(), before, 'a refused sign-up must not create an account')
+
+    def test_listed_domain_may_sign_up(self):
+        r = self.signup('test.student01@csub.edu')
+        self.assert_created(r, 'test.student01@csub.edu')
+
+    def test_other_domain_is_refused_and_no_account_is_made(self):
+        before = self.emails()
+        r = self.signup('test.student01@example.org')
+        self.assert_refused(r, before)
+        self.assertIsNone(csubot.get_user_by_email('test.student01@example.org'))
+        # The page names the domain that is allowed.
+        page = self.get(r.headers['Location'][len(P):], client=csubot.app.test_client()).get_data(as_text=True)
+        self.assertIn('Sign-up is limited to @csub.edu email addresses.', page)
+
+    def test_letter_case_does_not_matter(self):
+        r = self.signup('Test.Student02@CSUB.EDU')
+        self.assert_created(r, 'test.student02@csub.edu')
+        # ... and neither does the way the operator typed the setting.
+        self.assertEqual(csubot.parse_signup_domains(' CSUB.edu , @Example.ORG ,, '),
+                         frozenset({'csub.edu', 'example.org'}))
+        csubot.SIGNUP_DOMAINS = csubot.parse_signup_domains(' CSUB.edu , @Example.ORG ,, ')
+        r = self.signup('test.student03@EXAMPLE.org')
+        self.assert_created(r, 'test.student03@example.org')
+        before = self.emails()
+        r = self.signup('test.student04@example.net')
+        self.assert_refused(r, before)
+        self.assertIn('limited+to+@csub.edu+or+@example.org+email', r.headers['Location'])
+
+    def test_unset_means_any_domain_as_before(self):
+        self.assertEqual(csubot.parse_signup_domains(''), frozenset())
+        csubot.SIGNUP_DOMAINS = csubot.parse_signup_domains('')
+        r = self.signup('test.student05@example.org')
+        self.assert_created(r, 'test.student05@example.org')
+
+    def test_setting_comes_from_the_environment_and_is_off_by_default(self):
+        def loaded(value):
+            env = dict(os.environ, CSUBOT_DB=os.path.join(self.dir, 'settings.db'))
+            env.pop('CSUBOT_SIGNUP_DOMAINS', None)
+            if value is not None:
+                env['CSUBOT_SIGNUP_DOMAINS'] = value
+            run = subprocess.run(
+                [sys.executable, '-c', 'import app; print(sorted(app.SIGNUP_DOMAINS))'],
+                cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            return run.stdout.strip()
+        self.assertEqual(loaded(None), '[]')
+        self.assertEqual(loaded(''), '[]')
+        self.assertEqual(loaded('CSUB.edu, example.org'), "['csub.edu', 'example.org']")
+
+    def test_a_subdomain_is_refused_unless_it_is_listed_itself(self):
+        before = self.emails()
+        for email in ['test.student06@mail.csub.edu',        # subdomain of a listed domain
+                      'test.student06@notcsub.edu',          # only ends with the same letters
+                      'test.student06@csub.edu.example.org',  # listed domain used as a prefix
+                      'test.student06@example.org@csub.edu']:  # two @ signs: the domain is unclear
+            self.assert_refused(self.signup(email), before)
+        csubot.SIGNUP_DOMAINS = csubot.parse_signup_domains('csub.edu,mail.csub.edu')
+        r = self.signup('test.student06@mail.csub.edu')
+        self.assert_created(r, 'test.student06@mail.csub.edu')
+
+    def test_accounts_that_already_exist_are_not_affected(self):
+        with csubot.get_db() as conn:
+            conn.execute('INSERT INTO users (email, password_hash, role, status) VALUES (?, ?, ?, ?)',
+                         ('earlier.student01@example.org', PASSWORD_HASH, 'student', 'approved'))
+        r = self.login('earlier.student01@example.org')
+        self.assertEqual(r.headers['Location'], P + '/')
+        self.assertEqual(self.get('/').status_code, 200)
+
+    def test_add_user_command_is_not_restricted(self):
+        db_path = os.path.join(self.dir, 'cli.db')
+        env = dict(os.environ, CSUBOT_DB=db_path, CSUBOT_SIGNUP_DOMAINS='csub.edu')
+        run = subprocess.run(
+            [sys.executable, 'add_user.py', 'add', 'cli.staff01@example.org', 'long enough', 'staff'],
+            cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr[-2000:])
+        with sqlite3.connect(db_path) as conn:
+            self.assertEqual(conn.execute('SELECT email, role, status FROM users').fetchall(),
+                             [('cli.staff01@example.org', 'staff', 'approved')])
+
+    def test_run_hpc_sets_csub_edu_unless_the_operator_chose_otherwise(self):
+        with open(os.path.join(ROOT, 'run_hpc.sh'), encoding='utf-8') as f:
+            exports = re.findall(r'^export CSUBOT_SIGNUP_DOMAINS=.*$', f.read(), re.M)
+        self.assertEqual(len(exports), 1, 'run_hpc.sh must export CSUBOT_SIGNUP_DOMAINS once')
+
+        def started_with(**given):
+            env = {k: v for k, v in os.environ.items() if k != 'CSUBOT_SIGNUP_DOMAINS'}
+            env.update(given)
+            run = subprocess.run(
+                ['bash', '-c', 'set -euo pipefail; ' + exports[0] + '; printf %s "$CSUBOT_SIGNUP_DOMAINS"'],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout
+        self.assertEqual(started_with(), 'csub.edu')
+        self.assertEqual(started_with(CSUBOT_SIGNUP_DOMAINS='csub.edu,example.org'), 'csub.edu,example.org')
+        self.assertEqual(started_with(CSUBOT_SIGNUP_DOMAINS=''), '', 'an empty value turns the limit off')
+
+
 class Requirements(unittest.TestCase):
     """The pins stay at or above the releases that fixed published advisories."""
 

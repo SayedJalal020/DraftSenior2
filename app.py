@@ -118,6 +118,17 @@ TRUSTED_PROXIES = frozenset(
     ).split(',') if p.strip()
 )
 
+
+def parse_signup_domains(value):
+    """Email domains from a comma-separated setting, lower-cased. Empty means no limit."""
+    domains = (d.strip().lstrip('@').lower() for d in (value or '').split(','))
+    return frozenset(d for d in domains if d)
+
+
+# Email domains that may request an account at /signup. Empty: any domain.
+# Accounts that already exist and accounts made with add_user.py are not checked.
+SIGNUP_DOMAINS = parse_signup_domains(os.environ.get('CSUBOT_SIGNUP_DOMAINS', ''))
+
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 
@@ -1182,6 +1193,17 @@ def signup_page():
     return show_box(read_html('signup.html'), '__ERROR__', request.args.get('error', ''))
 
 
+def signup_domain_allowed(email):
+    """Whether this address may sign up: always when SIGNUP_DOMAINS is empty,
+    otherwise only when everything after its first @ is exactly a listed domain.
+    A subdomain of a listed domain is a different domain and has to be listed itself.
+    """
+    if not SIGNUP_DOMAINS:
+        return True
+    local, _, domain = email.partition('@')
+    return bool(local) and domain.lower() in SIGNUP_DOMAINS
+
+
 @bp.route('/signup', methods=['POST'])
 def signup():
     email = request.form.get('email', '').strip().lower()
@@ -1190,6 +1212,10 @@ def signup():
 
     if not email or '@' not in email or '.' not in email.split('@')[-1]:
         return redirect(url_for('main.signup_page', error='Enter a valid email address.'))
+    if not signup_domain_allowed(email):
+        allowed = ' or '.join('@' + d for d in sorted(SIGNUP_DOMAINS))
+        return redirect(url_for('main.signup_page',
+                                error=f'Sign-up is limited to {allowed} email addresses.'))
     pw_err = validate_password(password)
     if pw_err:
         return redirect(url_for('main.signup_page', error=pw_err))

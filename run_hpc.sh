@@ -18,6 +18,11 @@ export CSUBOT_PREFIX=/ab-sayed
 export CSUBOT_MODEL=qwen3.5:9b
 # Our own Ollama from ollama_hpc.sh (GPUs 1-3). Set to :11434 to use the shared one.
 export CSUBOT_OLLAMA="${CSUBOT_OLLAMA:-http://127.0.0.1:11435}"
+# Only addresses at these email domains may request an account at /signup
+# (comma-separated). Set CSUBOT_SIGNUP_DOMAINS before starting to use another
+# list; set it to an empty value to accept any address. Accounts that already
+# exist and accounts made with add_user.py are not checked.
+export CSUBOT_SIGNUP_DOMAINS="${CSUBOT_SIGNUP_DOMAINS-csub.edu}"
 # gunicorn listens on this machine only: NGINX on HPC1 is the one way in
 # (location /ab-sayed -> http://127.0.0.1:5000), and it is the part that speaks
 # HTTPS. gunicorn itself is plain HTTP, so it is never put on the network.
