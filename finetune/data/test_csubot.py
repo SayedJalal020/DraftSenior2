@@ -38,9 +38,19 @@ def login(session, base_url, email, password):
     if not meta:
         raise SystemExit(f"Signed in as {email}, but there is no chat page. Is the account approved?")
     session.headers["X-CSRF-Token"] = meta.group(1)
+    return served_model(session, base_url)
 
-    health = session.get(f"{base_url}/health", timeout=30).json()
-    return health.get("model", "?")
+
+def served_model(session, base_url):
+    # /health only says that the app is up. The model name is on /admin/health,
+    # which answers a signed-in admin and redirects every other account.
+    r = session.get(f"{base_url}/admin/health", allow_redirects=False, timeout=30)
+    if r.status_code != 200:
+        return "?"
+    try:
+        return r.json().get("model", "?")
+    except ValueError:
+        return "?"
 
 
 def ask_question(session, base_url, question, timeout):

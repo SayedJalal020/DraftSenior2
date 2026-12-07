@@ -173,12 +173,96 @@ class Base(unittest.TestCase):
         self.assertEqual(body['request_id'], r.headers['X-Request-ID'])
 
 
+class RequestsSessionOnTestClient:
+    """The part of requests.Session that finetune/data/test_csubot.py uses, served by the test client."""
+
+    def __init__(self):
+        self.client = csubot.app.test_client()
+        self.headers = {}
+
+    def _reply(self, response):
+        body = response.get_data(as_text=True)
+        return mock.Mock(status_code=response.status_code, headers=response.headers, text=body,
+                         json=lambda: json.loads(body))
+
+    def get(self, url, timeout=None, allow_redirects=True):
+        return self._reply(self.client.get(
+            url, base_url=BASE, headers=self.headers, follow_redirects=allow_redirects))
+
+    def post(self, url, data=None, timeout=None, allow_redirects=True):
+        return self._reply(self.client.post(
+            url, base_url=BASE, data=data, headers=self.headers, follow_redirects=allow_redirects))
+
+
+class Health(Base):
+    """/health is open to anyone and says only that the app is up. The rest needs an admin."""
+
+    FORWARDED = f'1.2.3.4, {STUDENT_IP}, {ODIN}'
+
+    def test_public_reply_has_no_model_name_and_no_address(self):
+        def check():
+            r = self.get('/health', headers={'X-Forwarded-For': self.FORWARDED})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json, {'status': 'ok'})
+            raw = r.get_data(as_text=True)
+            for hidden in (csubot.DEFAULT_MODEL, 'model', 'client_ip', '127.0.0.1', '1.2.3.4', STUDENT_IP, ODIN):
+                self.assertNotIn(hidden, raw)
+        check()                             # signed out
+        self.login('admin@csub.edu')
+        check()                             # this route says no more to an admin either
+
+    def test_public_reply_still_satisfies_the_odin_proxy(self):
+        """odin/proxy.php uses an upstream when its /health answers 200 with this text in the body."""
+        with open(os.path.join(ROOT, 'odin', 'proxy.php'), encoding='utf-8') as f:
+            proxy = f.read()
+        self.assertIn("curl_init($candidate . $flaskPrefix . '/health')", proxy)
+        probe = re.search(
+            r"if \(\$code === 200 && is_string\(\$out\) && strpos\(\$out, '([^']+)'\) !== false\)", proxy)
+        self.assertIsNotNone(probe, 'the health probe in odin/proxy.php changed: update this test with it')
+        r = self.get('/health')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(probe.group(1), r.get_data(as_text=True))
+
+    def test_details_are_for_a_signed_in_admin_only(self):
+        r = self.get('/admin/health', headers={'X-Forwarded-For': self.FORWARDED})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r.headers['Location'], P + '/login')
+        for email, home in [('student@csub.edu', '/'), ('staff@csub.edu', '/staff'),
+                            ('waiting@csub.edu', '/pending')]:
+            client = csubot.app.test_client()
+            self.login(email, client=client)
+            r = self.get('/admin/health', client=client, headers={'X-Forwarded-For': self.FORWARDED})
+            self.assertEqual(r.status_code, 302, email)
+            self.assertEqual(r.headers['Location'], P + home)
+            self.assertNotIn(csubot.DEFAULT_MODEL, r.get_data(as_text=True))
+            self.assertNotIn(STUDENT_IP, r.get_data(as_text=True))
+
+        self.login('admin@csub.edu')
+        r = self.get('/admin/health', headers={'X-Forwarded-For': self.FORWARDED})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json, {'status': 'ok', 'model': csubot.DEFAULT_MODEL, 'client_ip': STUDENT_IP})
+        self.assertEqual(r.headers['Cache-Control'], 'no-store')
+
+    def test_the_end_to_end_script_asks_the_admin_route_for_the_model(self):
+        """finetune/data/test_csubot.py labels its results with the model name, which /health no longer gives."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'csubot_end_to_end_script', os.path.join(ROOT, 'finetune', 'data', 'test_csubot.py'))
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual(script.login(RequestsSessionOnTestClient(), P, 'admin@csub.edu', PASSWORD),
+                         csubot.DEFAULT_MODEL)
+        # Any other account still signs in and can ask questions; the model is then unknown.
+        student = RequestsSessionOnTestClient()
+        self.assertEqual(script.login(student, P, 'student@csub.edu', PASSWORD), '?')
+        self.assertRegex(student.headers['X-CSRF-Token'], r'^[0-9a-f]{64}$')
+
+
 class Pages(Base):
     def test_health(self):
         r = self.get('/health')
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json['status'], 'ok')
-        self.assertEqual(r.json['client_ip'], '127.0.0.1')
+        self.assertEqual(r.json, {'status': 'ok'})
 
     def test_signed_out_goes_to_login(self):
         r = self.get('/')
@@ -710,8 +794,9 @@ class ClientIp(Base):
         self.assertEqual(self.ip('127.0.0.1', 'not-an-ip'), '127.0.0.1')
         self.assertEqual(self.ip('127.0.0.1', f'<script>, {OTHER_IP}'), OTHER_IP)
 
-    def test_health_reports_it(self):
-        r = self.get('/health', headers={'X-Forwarded-For': f'1.2.3.4, {STUDENT_IP}, {ODIN}'})
+    def test_admin_health_reports_it(self):
+        self.login('admin@csub.edu')
+        r = self.get('/admin/health', headers={'X-Forwarded-For': f'1.2.3.4, {STUDENT_IP}, {ODIN}'})
         self.assertEqual(r.json['client_ip'], STUDENT_IP)
 
 

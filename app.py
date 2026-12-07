@@ -2835,7 +2835,18 @@ def feedback():
 
 @bp.route('/health', methods=['GET'])
 def health():
-    return jsonify({'status': 'ok', 'model': DEFAULT_MODEL, 'client_ip': client_ip()}), 200
+    """Open to anyone, and probed by odin/proxy.php: says that the app is up and nothing more."""
+    return jsonify({'status': 'ok'}), 200
+
+
+@bp.route('/admin/health', methods=['GET'])
+@approved_required('admin')
+def admin_health():
+    """For a signed-in admin: the model in use, and the address this request is seen
+    as coming from (to check CSUBOT_TRUSTED_PROXIES behind NGINX and Odin)."""
+    res = jsonify({'status': 'ok', 'model': DEFAULT_MODEL, 'client_ip': client_ip()})
+    res.headers['Cache-Control'] = 'no-store'
+    return res
 
 
 app.register_blueprint(bp, url_prefix=APP_PREFIX or None)

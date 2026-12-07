@@ -37,7 +37,8 @@ curl -s https://cs.csub.edu/~ssayedmnasim/csubot/health
 
 `php -l` checks the syntax first, so a broken file is never copied over the
 live one (if Odin has no `php` command, run the `cp` alone). The `curl` should
-print `"status":"ok"`.
+print `{"status":"ok"}`. That public reply holds nothing else; the model name and
+the address Flask sees for you are on `/admin/health`, for a signed-in admin.
 
 ## What proxy.php does
 
@@ -86,4 +87,4 @@ print `"status":"ok"`.
 | An API key works on HPC1 but gets 401 through Odin | Apache is not handing the `Authorization` header to PHP. Add `CGIPassAuth On` to `.htaccess` (or `SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1` on an older Apache) |
 | Chat says "Security check failed" | The page is older than the session (signed in again in another tab) — reload the page |
 | Login works, chat errors 404 | Model name mismatch — `ollama list`, then check `CSUBOT_MODEL` in `run_hpc.sh` |
-| `/health` shows Odin's address as `client_ip` | Add that address to `CSUBOT_TRUSTED_PROXIES` on HPC1 (see the main README) |
+| `/admin/health` (signed in as an admin) shows Odin's address as `client_ip` | Add that address to `CSUBOT_TRUSTED_PROXIES` on HPC1 (see the main README) |
