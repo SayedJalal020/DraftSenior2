@@ -22,7 +22,7 @@ Nothing has to be started on Odin. Apache runs `proxy.php` on each request.
 | File | Job |
 |---|---|
 | `proxy.php` | The reverse proxy |
-| `config.php` | Where HPC1 is (`upstreams`), the Flask prefix, `verify_tls` |
+| `config.php` | Where HPC1 is (`upstreams`, `https://` only) and the Flask prefix |
 | `.htaccess` | Sends every path under `csubot/` to `proxy.php`, blocks `config.php` |
 
 ## Deploy a change
@@ -42,17 +42,28 @@ print `"status":"ok"`.
 ## What proxy.php does
 
 - Tries each address in `config.php` `upstreams` and uses the first whose
-  `/health` answers (remembered for 30 seconds). The first entry,
-  `https://hpc1.csub.edu`, goes through NGINX on HPC1 and is the one in use.
-  The second, direct `hpc1.csub.edu:5000`, only works if the admin opens
-  that port to Odin and gunicorn is started with `CSUBOT_BIND=0.0.0.0`
-  (`run_hpc.sh` binds loopback only); it is skipped when it does not answer.
+  `/health` answers (remembered for 30 seconds). There is one,
+  `https://hpc1.csub.edu`, which goes through NGINX on HPC1.
+- Talks to HPC1 over HTTPS only. An address that does not start with
+  `https://` is skipped, and HPC1's certificate must be trusted and issued
+  for that host name. Neither check can be turned off, and there is no
+  plain-HTTP fallback: if the check fails, the "CSUBot is offline" page is
+  shown. (`run_hpc.sh` keeps gunicorn, which is plain HTTP, on loopback.)
 - Rewrites `/ab-sayed` to `/~ssayedmnasim/csubot` in redirects, the session
   cookie path, and page bodies, so links and the login cookie work on
   `cs.csub.edu`.
 - Streams `/chat` so the answer appears word by word. `/chat` always returns
   HTTP 200 here; if HPC1 answered with an error it becomes one line,
-  `{"error": "...", "status": 401}`, which the chat page understands.
+  `{"error": "...", "code": "...", "status": 401, "request_id": "..."}`,
+  which the chat page understands. The proxy's own JSON errors (body too
+  large, HPC1 unreachable) have the same four fields.
+- Passes an outside program's `Authorization: Bearer <key>` header on to
+  HPC1 and stores it nowhere. A request with that header gets the real HTTP
+  status from `/chat` (401, 429, ...), not the 200-plus-error-line the chat
+  page gets.
+- Gives each request an `X-Request-ID`, returns it to the browser, and sends
+  it to HPC1, where Flask uses the same value in its log and error bodies. An
+  `X-Request-ID` sent by the browser is dropped.
 - Sets `X-Forwarded-For` to the visitor's address and drops any
   `X-Forwarded-*`, `X-Real-IP` or `Forwarded` header the browser sent. Flask
   uses that address for the login lockout, and only
@@ -70,8 +81,9 @@ print `"status":"ok"`.
 
 | Symptom | Fix |
 |---|---|
-| "CSUBot is offline" page | gunicorn is down on HPC1 — `./run_hpc.sh` there |
+| "CSUBot is offline" page | On Odin run `curl -sS https://hpc1.csub.edu/ab-sayed/health`. No answer or HTTP 502: gunicorn is down on HPC1 — `./run_hpc.sh` there. A certificate error: HPC1's certificate has expired or does not match; it has to be renewed on HPC1 (the proxy will not skip the check) |
 | Chat says HPC1 returned HTTP 504 | The model took over 120 seconds to start answering — check `./ollama_hpc.sh status` and `./ollama_hpc.sh log` on HPC1 |
+| An API key works on HPC1 but gets 401 through Odin | Apache is not handing the `Authorization` header to PHP. Add `CGIPassAuth On` to `.htaccess` (or `SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1` on an older Apache) |
 | Chat says "Security check failed" | The page is older than the session (signed in again in another tab) — reload the page |
 | Login works, chat errors 404 | Model name mismatch — `ollama list`, then check `CSUBOT_MODEL` in `run_hpc.sh` |
 | `/health` shows Odin's address as `client_ip` | Add that address to `CSUBOT_TRUSTED_PROXIES` on HPC1 (see the main README) |

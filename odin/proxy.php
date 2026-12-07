@@ -6,8 +6,36 @@
 $config = require __DIR__ . '/config.php';
 $flaskPrefix = '/' . trim($config['flask_prefix'], '/');
 
-$candidates = $config['upstreams'] ?? [$config['upstream'] ?? 'http://127.0.0.1:5000'];
-$candidates = array_map(function ($u) { return rtrim($u, '/'); }, (array) $candidates);
+// Only https:// upstreams are used, so sign-in cookies, passwords and API keys
+// never cross the network in the clear. Any other address in config.php is
+// skipped; with none left, the "offline" page is shown.
+$candidates = (array) ($config['upstreams'] ?? ($config['upstream'] ?? []));
+$candidates = array_map(function ($u) { return rtrim((string) $u, '/'); }, $candidates);
+$candidates = array_values(array_filter($candidates, function ($u) { return stripos($u, 'https://') === 0; }));
+
+// One identifier per request. It goes back to the browser, on to HPC1 (which
+// keeps it), and into every JSON error, so a report can be matched on both servers.
+$requestId = bin2hex(random_bytes(8));
+header('X-Request-ID: ' . $requestId);
+$isJsonRequest = stripos((string) ($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json') !== false;
+
+// An outside program sends its API key as "Authorization: Bearer <key>". It is
+// passed on to HPC1 and never written anywhere here. Such a caller gets real
+// HTTP status codes from /chat; the chat page keeps getting 200 plus an error line.
+$authHeader = (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+if ($authHeader === '' && function_exists('getallheaders')) {
+    foreach ((getallheaders() ?: []) as $name => $value) {
+        if (strtolower($name) === 'authorization') {
+            $authHeader = (string) $value;
+        }
+    }
+}
+$apiClient = stripos($authHeader, 'Bearer ') === 0;
+
+/** The same error shape app.py uses: error, code, status, request_id. */
+function csubot_error($message, $status, $code, $requestId) {
+    return json_encode(['error' => $message, 'code' => $code, 'status' => $status, 'request_id' => $requestId]);
+}
 
 /**
  * Private user-owned cache path, never a predictable file directly in shared /tmp.
@@ -38,7 +66,7 @@ function csubot_cache_path(array $candidates) {
  * Pick the first upstream whose /health answers. Cached briefly in a private
  * 0700 directory so we do not probe on every asset request.
  */
-function csubot_pick_upstream(array $candidates, $flaskPrefix, $verifyTls) {
+function csubot_pick_upstream(array $candidates, $flaskPrefix) {
     $euid = function_exists('posix_geteuid') ? posix_geteuid() : null;
     $cache = csubot_cache_path($candidates);
     if ($cache !== null && is_file($cache) && !is_link($cache) && is_readable($cache)) {
@@ -55,8 +83,9 @@ function csubot_pick_upstream(array $candidates, $flaskPrefix, $verifyTls) {
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT        => 4,
-            CURLOPT_SSL_VERIFYPEER => $verifyTls,
-            CURLOPT_SSL_VERIFYHOST => $verifyTls ? 2 : 0,
+            // Always: the certificate must be trusted and issued for this host name.
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
         $out = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -75,12 +104,16 @@ function csubot_pick_upstream(array $candidates, $flaskPrefix, $verifyTls) {
     return null;
 }
 
-$verifyTls = (bool) ($config['verify_tls'] ?? true);
-$upstream = csubot_pick_upstream($candidates, $flaskPrefix, $verifyTls);
+$upstream = csubot_pick_upstream($candidates, $flaskPrefix);
 
 if ($upstream === null) {
     $fallback = $config['fallback_url'] ?? '';
     http_response_code(503);
+    if ($isJsonRequest) {
+        header('Content-Type: application/json; charset=utf-8');
+        echo csubot_error('CSUBot is offline: the chat service on HPC1 is not answering right now.', 503, 'upstream_unavailable', $requestId);
+        exit;
+    }
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>CSUBot is offline</title>';
     echo '<style>body{font-family:system-ui,sans-serif;background:#f5f6f8;color:#0d1117;display:flex;';
@@ -131,14 +164,14 @@ $body = ($method === 'GET' || $method === 'HEAD')
     : file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
 
 if (is_string($body) && strlen($body) > $maxBodyBytes) {
-    if ($stream) {
+    if ($stream && !$apiClient) {
         http_response_code(200);
         header('Content-Type: application/x-ndjson');
-        echo json_encode(['error' => 'Request body too large.', 'status' => 413]) . "\n";
+        echo csubot_error('Request body too large.', 413, 'payload_too_large', $requestId) . "\n";
     } else {
         http_response_code(413);
         header('Content-Type: application/json; charset=utf-8');
-        echo json_encode(['error' => 'Request body too large.']);
+        echo csubot_error('Request body too large.', 413, 'payload_too_large', $requestId);
     }
     exit;
 }
@@ -167,10 +200,14 @@ foreach ($incoming as $name => $value) {
     }
     // Never pass on what the browser claims about its own address. The only
     // forwarding headers Flask should see are the ones set just below.
-    if (in_array($lname, ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-prefix', 'x-real-ip', 'forwarded'], true)) {
+    if (in_array($lname, ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-prefix', 'x-real-ip', 'forwarded', 'x-request-id', 'authorization'], true)) {
         continue;
     }
     $reqHeaders[] = $name . ': ' . $value;
+}
+$reqHeaders[] = 'X-Request-ID: ' . $requestId;
+if ($authHeader !== '') {
+    $reqHeaders[] = 'Authorization: ' . $authHeader;
 }
 $reqHeaders[] = 'X-Forwarded-For: ' . ($_SERVER['REMOTE_ADDR'] ?? '');
 $reqHeaders[] = 'X-Forwarded-Proto: ' . ($https ? 'https' : 'http');
@@ -218,8 +255,8 @@ curl_setopt_array($ch, [
     CURLOPT_LOW_SPEED_TIME  => 150,
     CURLOPT_CONNECTTIMEOUT => 10,
     CURLOPT_HEADER         => false,
-    CURLOPT_SSL_VERIFYPEER => $verifyTls,
-    CURLOPT_SSL_VERIFYHOST => $verifyTls ? 2 : 0,
+    CURLOPT_SSL_VERIFYPEER => true,
+    CURLOPT_SSL_VERIFYHOST => 2,
     CURLOPT_HEADERFUNCTION => function ($ch, $headerLine) use (&$respHeaders) {
         $len = strlen($headerLine);
         $parts = explode(':', $headerLine, 2);
@@ -270,17 +307,31 @@ if ($stream) {
     curl_close($ch);
     if ($upstreamFailed) {
         $msg = "HPC1 returned HTTP $status before the model answered.";
+        $code = 'upstream_error';
         $decoded = json_decode($errorBuffer, true);
         if (is_array($decoded) && isset($decoded['error']) && is_string($decoded['error'])) {
             $msg = $decoded['error'];
+            if (isset($decoded['code']) && is_string($decoded['code'])) {
+                $code = $decoded['code'];
+            }
         }
-        echo json_encode(['error' => $msg, 'status' => $status]) . "\n";
+        // Nothing of an error response has been sent yet, so the status can still change.
+        if ($apiClient && !headers_sent()) {
+            http_response_code($status);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo csubot_error($msg, $status, $code, $requestId) . "\n";
         flush();
     } elseif ($ok === false && $status === 0) {
-        $msg = ($errno === CURLE_OPERATION_TIMEDOUT)
+        $timedOut = ($errno === CURLE_OPERATION_TIMEDOUT);
+        $msg = $timedOut
             ? 'HPC1 did not start answering within 150s. The model is probably overloaded or slow to load. Try again in a moment.'
             : 'Could not reach CSUBot on HPC1' . ($reason ? " ($reason)" : '') . '.';
-        echo json_encode(['error' => $msg]) . "\n";
+        if ($apiClient && !headers_sent()) {
+            http_response_code($timedOut ? 504 : 502);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo csubot_error($msg, $timedOut ? 504 : 502, $timedOut ? 'upstream_timeout' : 'upstream_unavailable', $requestId) . "\n";
     }
     exit;
 }
@@ -297,6 +348,11 @@ if ($errno || $responseBody === false) {
         @unlink($cache);
     }
     http_response_code(502);
+    if ($isJsonRequest) {
+        header('Content-Type: application/json; charset=utf-8');
+        echo csubot_error('CSUBot proxy could not reach Flask on HPC1.', 502, 'upstream_unavailable', $requestId);
+        exit;
+    }
     header('Content-Type: text/plain; charset=utf-8');
     echo "CSUBot proxy could not reach Flask on HPC1.\n";
     echo "On Odin run: curl -sS {$upstream}{$flaskPrefix}/health\n";
@@ -305,7 +361,8 @@ if ($errno || $responseBody === false) {
 
 http_response_code($status ?: 502);
 
-$skip = ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding'];
+// x-request-id was already sent above; HPC1 echoes the same value.
+$skip = ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding', 'x-request-id'];
 $cookiePathPattern = '/Path=' . preg_quote($flaskPrefix, '/') . '(?=[;\s]|$)/i';
 foreach ($respHeaders as $name => $values) {
     if (in_array($name, $skip, true)) {

@@ -17,6 +17,7 @@ import html
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -33,7 +34,9 @@ from flask import (
     Blueprint, Flask, Response, g, has_request_context, jsonify,
     redirect, request, send_from_directory, session, stream_with_context, url_for,
 )
+from flask.logging import default_handler
 import requests
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from rag import (
@@ -50,6 +53,10 @@ FORGOT_LIMIT = 5
 RESET_SECONDS = 900
 RESET_COOLDOWN = 120
 RATE_WINDOW = 3600
+# Each API key may send this many /chat requests in this many seconds.
+API_RATE_LIMIT = int(os.environ.get('CSUBOT_API_RATE_LIMIT', '60'))
+API_RATE_WINDOW = int(os.environ.get('CSUBOT_API_RATE_WINDOW', '3600'))
+API_KEY_PREFIX = 'csubot_'
 ALLOWED_ROLES = {'user', 'assistant'}
 ACCOUNT_ROLES = {'student', 'staff', 'admin'}
 SIGNUP_ROLES = {'student', 'staff'}
@@ -60,6 +67,9 @@ MAX_MESSAGES = 100
 NUM_CTX = int(os.environ.get('CSUBOT_NUM_CTX', '2048'))
 ANSWER_TOKENS = 450         # context tokens reserved for the reply
 MAX_ANSWER_TOKENS = int(os.environ.get('CSUBOT_MAX_ANSWER_TOKENS', '700'))
+# The chat page sends CSUBot's own answers back as history, and an answer can
+# be longer than MAX_MSG_LEN, so assistant messages get their own larger limit.
+MAX_REPLY_LEN = max(16000, MAX_ANSWER_TOKENS * 16)
 MAX_BODY_BYTES = 1024 * 1024
 LOG_UNANSWERED = os.environ.get('CSUBOT_LOG_UNANSWERED', '1') != '0'
 LLM_SCRUB = os.environ.get('CSUBOT_LLM_SCRUB', '1') != '0'
@@ -130,6 +140,78 @@ app.config.update(
 # x_for=0 keeps request.remote_addr as the real TCP peer so client_ip() can
 # walk X-Forwarded-For from right to left across trusted proxies only.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1)
+
+REQUEST_ID_RE = re.compile(r'[A-Za-z0-9._-]{8,64}')
+
+
+def request_id():
+    """One identifier per request: the X-Request-ID header, error bodies and log lines."""
+    rid = request.environ.get('csubot.request_id')
+    if not rid:
+        sent = request.headers.get('X-Request-ID', '')
+        # Keep the identifier Odin or NGINX already gave this request, so one
+        # value follows it across servers. Anything else gets a new one.
+        if (request.remote_addr or '') in TRUSTED_PROXIES and REQUEST_ID_RE.fullmatch(sent):
+            rid = sent
+        else:
+            rid = secrets.token_hex(8)
+        request.environ['csubot.request_id'] = rid
+    return rid
+
+
+class _RequestIdLogFilter(logging.Filter):
+    def filter(self, record):
+        record.request_id = request_id() if has_request_context() else '-'
+        return True
+
+
+default_handler.addFilter(_RequestIdLogFilter())
+default_handler.setFormatter(logging.Formatter(
+    '[%(asctime)s] %(levelname)s [%(request_id)s] in %(module)s: %(message)s'))
+
+_ERROR_CODES = {
+    400: 'invalid_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found',
+    405: 'method_not_allowed', 413: 'payload_too_large', 429: 'rate_limited',
+    500: 'internal_error', 502: 'upstream_error', 503: 'busy', 504: 'upstream_timeout',
+}
+
+
+def error_body(status, message, code=None):
+    """The one shape every JSON error takes. `error` stays a string for csubot.js."""
+    return {
+        'error': message,
+        'code': code or _ERROR_CODES.get(status, 'error'),
+        'status': status,
+        'request_id': request_id(),
+    }
+
+
+def api_error(status, message, code=None):
+    return jsonify(error_body(status, message, code)), status
+
+
+def _is_api_request():
+    # By path, not endpoint: a 405 on /chat has no endpoint yet.
+    return request.is_json or request.path[len(APP_PREFIX):] in ('/chat', '/feedback', '/health')
+
+
+@app.before_request
+def assign_request_id():
+    request_id()
+
+
+@app.after_request
+def send_request_id(res):
+    res.headers['X-Request-ID'] = request_id()
+    return res
+
+
+@app.errorhandler(HTTPException)
+def http_error(e):
+    """Errors raised by Flask itself (404, 405, 413, 500): JSON for API calls, the usual page otherwise."""
+    if not _is_api_request():
+        return e
+    return api_error(e.code, e.description)
 
 
 @contextlib.contextmanager
@@ -260,6 +342,23 @@ def init_db():
                 is_student INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY (day, anon_token)
             );
+
+            -- Only the SHA-256 of each key is kept; the key itself is shown once and never stored.
+            CREATE TABLE IF NOT EXISTS api_keys (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                key_hash   TEXT    NOT NULL UNIQUE,
+                label      TEXT    NOT NULL,
+                created_by TEXT    NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                revoked_at INTEGER
+            );
+
+            -- Rate-limit history that every Gunicorn worker shares.
+            CREATE TABLE IF NOT EXISTS rate_events (
+                bucket TEXT NOT NULL,
+                at     REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rate_events ON rate_events (bucket, at);
         """)
         # Existing rows may contain first-pass text. Only display text produced by the rewrite pipeline.
         for table in ('feedback', 'unanswered'):
@@ -479,7 +578,7 @@ def login_required(f):
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
             if request.is_json or request.method == 'POST':
-                return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+                return api_error(401, 'Unauthorized. Please log in.')
             return redirect(url_for('main.login_page'))
         return f(*args, **kwargs)
     return decorated
@@ -493,28 +592,70 @@ def approved_required(*roles):
             user = current_user()
             if not user:
                 session.clear()
-                if request.is_json:
-                    return jsonify({'error': 'Unauthorized. Please log in.'}), 401
+                if _is_api_request():
+                    return api_error(401, 'Unauthorized. Please log in.')
                 return redirect(url_for('main.login_page'))
             if user['status'] != 'approved':
-                if request.is_json:
+                if _is_api_request():
                     errs = {
                         'banned': 'This account has been banned.',
                         'denied': 'This account was not approved.',
                     }
-                    return jsonify({'error': errs.get(user['status'], 'Account pending approval.')}), 403
+                    return api_error(403, errs.get(user['status'], 'Account pending approval.'),
+                                     'account_not_approved')
                 return redirect(url_for('main.pending_page'))
             if user['must_change_password']:
-                if request.is_json:
-                    return jsonify({'error': 'Please choose a new password before continuing.'}), 403
+                if _is_api_request():
+                    return api_error(403, 'Please choose a new password before continuing.',
+                                     'password_change_required')
                 return redirect(url_for('main.change_password_page'))
             if roles and user['role'] not in roles:
-                if request.is_json:
-                    return jsonify({'error': 'Forbidden.'}), 403
+                if _is_api_request():
+                    return api_error(403, 'Forbidden.')
                 return redirect_for_user(user)
             return f(*args, **kwargs)
         return decorated
     return decorator
+
+
+def bearer_key():
+    """The key in `Authorization: Bearer <key>`, or None. The URL and the body are never read."""
+    scheme, _, value = request.headers.get('Authorization', '').partition(' ')
+    value = value.strip()
+    return value if scheme.lower() == 'bearer' and value else None
+
+
+def _hash_api_key(key):
+    # A key is 256 random bits, so one SHA-256 is enough: there is nothing to guess.
+    return _hash_reset_token(key)
+
+
+def current_api_key():
+    """The row of the unrevoked API key this request presented, or None. Looked up once per request."""
+    if 'csubot.api_key' not in request.environ:
+        key, row = bearer_key(), None
+        if key and key.startswith(API_KEY_PREFIX) and len(key) <= 200:
+            with get_db() as db:
+                row = db.execute(
+                    'SELECT id, label FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL',
+                    (_hash_api_key(key),),
+                ).fetchone()
+        request.environ['csubot.api_key'] = row
+    return request.environ['csubot.api_key']
+
+
+def api_key_or_session(f):
+    """A valid API key in the Authorization header, or else the checks every signed-in route has."""
+    with_session = approved_required('student', 'staff', 'admin')(f)
+
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if current_api_key():
+            return f(*args, **kwargs)
+        if bearer_key() and 'user_id' not in session:
+            return api_error(401, 'Invalid or revoked API key.', 'invalid_api_key')
+        return with_session(*args, **kwargs)
+    return decorated
 
 
 _NAV_ICONS = {
@@ -545,8 +686,25 @@ _rate_lock = threading.Lock()
 _rate_log = {}
 
 
-def is_rate_limited(key, limit=None, window=RATE_WINDOW):
+def _shared_rate_limited(key, limit, window):
+    """The sliding window below, kept in SQLite so every Gunicorn worker counts together."""
+    bucket = ':'.join(str(part) for part in key)
+    now = time.time()
+    with get_db() as db:
+        # Take the write lock first, so two workers cannot both count before either records.
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('DELETE FROM rate_events WHERE bucket = ? AND at <= ?', (bucket, now - window))
+        used = db.execute('SELECT COUNT(*) FROM rate_events WHERE bucket = ?', (bucket,)).fetchone()[0]
+        if used >= limit:
+            return True
+        db.execute('INSERT INTO rate_events (bucket, at) VALUES (?, ?)', (bucket, now))
+        return False
+
+
+def is_rate_limited(key, limit=None, window=RATE_WINDOW, shared=False):
     limit = RATE_LIMIT if limit is None else limit
+    if shared:
+        return _shared_rate_limited(key, limit, window)
     now = time.time()
     with _rate_lock:
         log = _rate_log.setdefault(key, collections.deque())
@@ -760,7 +918,8 @@ def record_chat_analytics(user_id, is_student, answer, top_topic, elapsed_ms):
     said_no = is_no_answer(answer)
     ans_inc = 0 if said_no else 1
     unans_inc = 1 if said_no else 0
-    anon = _anon_active_token(user_id)
+    # An API key is a program, not a person: its questions count, but not as an active user.
+    anon = _anon_active_token(user_id) if user_id is not None else None
     cutoff_90 = _day_offset(ANALYTICS_DAYS_KEPT)
     cutoff_30 = _day_offset(ACTIVE_DAYS_KEPT)
     try:
@@ -774,10 +933,11 @@ def record_chat_analytics(user_id, is_student, answer, top_topic, elapsed_ms):
                     unanswered = unanswered + excluded.unanswered,
                     latency_ms = latency_ms + excluded.latency_ms
             """, (day, ans_inc, unans_inc, max(0, int(elapsed_ms))))
-            db.execute("""
-                INSERT OR IGNORE INTO analytics_active (day, anon_token, is_student)
-                VALUES (?, ?, ?)
-            """, (day, anon, 1 if is_student else 0))
+            if anon:
+                db.execute("""
+                    INSERT OR IGNORE INTO analytics_active (day, anon_token, is_student)
+                    VALUES (?, ?, ?)
+                """, (day, anon, 1 if is_student else 0))
             if ans_inc and top_topic:
                 db.execute("""
                     INSERT INTO analytics_topics (day, topic, asks) VALUES (?, ?, 1)
@@ -903,6 +1063,9 @@ def note_unanswered(question, answer):
 def csrf_protect():
     if request.method != 'POST':
         return None
+    # CSRF rides on the cookie a browser sends by itself. A valid API key is not sent that way.
+    if request.endpoint == 'main.chat' and current_api_key():
+        return None
     expected = session.get('csrf', '')
     sent = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
     if expected and sent and hmac.compare_digest(expected, sent):
@@ -919,8 +1082,8 @@ def csrf_protect():
         return redirect(url_for(public_post_targets[request.endpoint], error=retry))
     if 'user_id' not in session:
         return None
-    if request.is_json:
-        return jsonify({'error': 'Security check failed. Reload the page and try again.'}), 403
+    if _is_api_request():
+        return api_error(403, 'Security check failed. Reload the page and try again.', 'csrf_failed')
     home = html.escape(url_for('main.index'))
     return (
         '<!DOCTYPE html><meta charset="utf-8"><title>CSUBot</title>'
@@ -1430,8 +1593,12 @@ def admin_page():
             ).fetchall()
         else:
             audits = db.execute('SELECT * FROM staff_audit ORDER BY id DESC LIMIT ?', (STAFF_AUDIT_ROWS,)).fetchall()
+        api_keys = db.execute(
+            'SELECT id, label, created_by, created_at, revoked_at FROM api_keys ORDER BY id DESC LIMIT ?',
+            (ADMIN_LIST_ROWS,),
+        ).fetchall()
 
-    flash = session.pop('admin_flash', None) or request.args.get('flash', '')
+    flash = g.pop('admin_flash', None) or session.pop('admin_flash', None) or request.args.get('flash', '')
     return (
         read_html('admin.html')
         .replace('__FLASH_CLASS__', _flash_class(flash))
@@ -1439,8 +1606,64 @@ def admin_page():
         .replace('__PENDING__', _account_rows(pending, pending=True))
         .replace('__RESETS__', _reset_request_rows(resets))
         .replace('__ALL__', _account_rows(everyone, pending=False))
+        .replace('__API_KEYS__', _api_key_rows(api_keys))
         .replace('__STAFF_AUDIT__', _audit_section(audits, actors, actor_filter))
     )
+
+
+def _api_key_rows(keys):
+    if not keys:
+        return '<p class="empty">No API keys yet.</p>'
+    token = csrf_field()
+    rows = [
+        '<table class="accounts"><thead><tr>'
+        '<th scope="col">Label</th><th scope="col">Created</th><th scope="col">Status</th>'
+        '<th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>'
+    ]
+    for k in keys:
+        created = time.strftime('%Y-%m-%d %H:%M', time.localtime(int(k['created_at'])))
+        action = ''
+        if not k['revoked_at']:
+            btn = _post_btn('/admin/api-keys/revoke', token, {'key_id': int(k['id'])},
+                            'Revoke', 'btn-no', f'Revoke API key {k["label"]}')
+            action = f'<div class="row-actions">{btn}</div>'
+        rows.append(
+            '<tr>'
+            f'<td>{html.escape(k["label"])}</td>'
+            f'<td class="col-nowrap">{html.escape(created)} by {html.escape(k["created_by"])}</td>'
+            f'<td class="col-nowrap">{"revoked" if k["revoked_at"] else "active"}</td>'
+            f'<td class="col-action">{action}</td>'
+            '</tr>'
+        )
+    rows.append('</tbody></table>')
+    return ''.join(rows)
+
+
+@bp.route('/admin/api-keys/create', methods=['POST'])
+@approved_required('admin')
+def admin_api_key_create():
+    label = ' '.join(request.form.get('label', '').split())[:80]
+    if not label:
+        return redirect(url_for('main.admin_page', flash='Invalid: give the API key a label.'))
+    key = API_KEY_PREFIX + secrets.token_urlsafe(32)
+    with get_db() as db:
+        db.execute('INSERT INTO api_keys (key_hash, label, created_by) VALUES (?, ?, ?)',
+                   (_hash_api_key(key), label, current_user()['email']))
+    # The key goes out in this one response only: not into a URL, the session cookie, or a log.
+    g.admin_flash = f'New API key for "{label}": {key} — copy it now. It cannot be shown again.'
+    return admin_page()
+
+
+@bp.route('/admin/api-keys/revoke', methods=['POST'])
+@approved_required('admin')
+def admin_api_key_revoke():
+    key_id = _form_int('key_id')
+    if key_id:
+        with get_db() as db:
+            db.execute("UPDATE api_keys SET revoked_at = strftime('%s','now') WHERE id = ? AND revoked_at IS NULL",
+                       (key_id,))
+            db.execute('DELETE FROM rate_events WHERE bucket = ?', (f'apikey:{key_id}',))
+    return redirect(url_for('main.admin_page', flash='API key revoked.'))
 
 
 def _set_status(user_id, status):
@@ -2395,26 +2618,44 @@ def fix_query_spelling(query):
     return line[:MAX_MSG_LEN] if line else None
 
 
-@bp.route('/chat', methods=['POST'])
-@approved_required('student', 'staff', 'admin')
-def chat():
-    body = request.get_json(silent=True)
+def _max_len(role):
+    return MAX_MSG_LEN if role == 'user' else MAX_REPLY_LEN
+
+
+def parse_chat_messages(body):
+    """(messages, None) for a well-formed /chat body, otherwise (None, error response).
+
+    Nothing is repaired: one bad item refuses the whole request.
+    """
     if not isinstance(body, dict) or not isinstance(body.get('messages'), list):
-        return jsonify({'error': 'Invalid request.'}), 400
+        return None, api_error(400, 'Invalid request.')
+    items = body['messages']
+    if not items:
+        return None, api_error(400, 'No valid messages.')
+    if len(items) > MAX_MESSAGES:
+        return None, api_error(413, f'Too many messages. Send at most {MAX_MESSAGES}.', 'too_many_messages')
 
     messages = []
-    for m in body['messages'][-MAX_MESSAGES:]:
-        if not isinstance(m, dict):
-            continue
-        role = m.get('role', 'user')
-        if role == 'system':
-            continue
-        if role not in ALLOWED_ROLES:
-            role = 'user'
-        messages.append({'role': role, 'content': str(m.get('content', ''))[:MAX_MSG_LEN]})
+    for m in items:
+        if not isinstance(m, dict) or not isinstance(m.get('content'), str):
+            return None, api_error(400, 'Each message needs a role and text content.', 'invalid_message')
+        role = m.get('role')
+        if not isinstance(role, str) or role not in ALLOWED_ROLES:
+            return None, api_error(400, 'Message role must be "user" or "assistant".', 'invalid_role')
+        if len(m['content']) > _max_len(role):
+            return None, api_error(413, f'A {role} message is longer than {_max_len(role)} characters.',
+                                   'message_too_long')
+        # An accepted earlier answer is still shortened before it reaches the model, as before.
+        messages.append({'role': role, 'content': m['content'][:MAX_MSG_LEN]})
+    return messages, None
 
-    if not messages:
-        return jsonify({'error': 'No valid messages.'}), 400
+
+@bp.route('/chat', methods=['POST'])
+@api_key_or_session
+def chat():
+    messages, invalid = parse_chat_messages(request.get_json(silent=True))
+    if invalid:
+        return invalid
 
     asked = []
     for m in messages:
@@ -2428,8 +2669,14 @@ def chat():
     if safety:
         return _one_line_reply(safety, safety=True)
 
-    if is_rate_limited(('chat', session['user_id'])):
-        return jsonify({'error': 'Rate limit exceeded. Please wait before sending more messages.'}), 429
+    api_key = current_api_key()
+    if api_key:
+        limited = is_rate_limited(('apikey', api_key['id']), limit=API_RATE_LIMIT,
+                                  window=API_RATE_WINDOW, shared=True)
+    else:
+        limited = is_rate_limited(('chat', session['user_id']))
+    if limited:
+        return api_error(429, 'Rate limit exceeded. Please wait before sending more messages.')
 
     unethical = unethical_reply(user_query)
     if unethical:
@@ -2438,7 +2685,7 @@ def chat():
     release_slot = _take_chat_slot()
     if release_slot is None:
         record_busy_hit()
-        return jsonify({'error': 'CSUBot is answering several students right now. Try again in a few seconds.'}), 503
+        return api_error(503, 'CSUBot is answering several students right now. Try again in a few seconds.')
 
     system_prompt, sources = build_context(user_query, prev_queries)
     llm_messages = list(messages)
@@ -2476,11 +2723,15 @@ def chat():
         'options': {'temperature': 0.2, 'num_ctx': NUM_CTX, 'num_predict': MAX_ANSWER_TOKENS},
     }
 
-    user = current_user()
-    uid = user['id'] if user else session['user_id']
+    user = None if api_key else current_user()
+    uid = None if api_key else (user['id'] if user else session['user_id'])
     is_student = bool(user and user['role'] == 'student')
     top_topic = sources[0]['file'] if sources else ''
     started_at = time.perf_counter()
+
+    def error_line(status, message, code=None):
+        # The stream is already HTTP 200, so a failure is one line in the standard error shape.
+        return (json.dumps(error_body(status, message, code)) + '\n').encode()
 
     def generate():
         streamed = []
@@ -2497,15 +2748,15 @@ def chat():
             note_unanswered(user_query, reply)
             record_chat_analytics(uid, is_student, reply, top_topic, int((time.perf_counter() - started_at) * 1000))
         except requests.exceptions.ConnectionError:
-            yield (json.dumps({'error': 'Could not connect to AI engine.'}) + '\n').encode()
+            yield error_line(502, 'Could not connect to AI engine.', 'upstream_unavailable')
         except requests.exceptions.Timeout:
-            yield (json.dumps({'error': 'AI engine timed out.'}) + '\n').encode()
+            yield error_line(504, 'AI engine timed out.')
         except requests.exceptions.HTTPError as e:
             app.logger.warning('AI engine HTTP error: %s', e)
-            yield (json.dumps({'error': 'AI engine returned an error.'}) + '\n').encode()
+            yield error_line(502, 'AI engine returned an error.')
         except Exception:
             app.logger.exception('Unexpected error during /chat stream')
-            yield (json.dumps({'error': 'An unexpected error occurred while generating the reply.'}) + '\n').encode()
+            yield error_line(500, 'An unexpected error occurred while generating the reply.')
         finally:
             release_slot()
 
@@ -2519,11 +2770,15 @@ def chat():
 def feedback():
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get('helpful'), bool):
-        return jsonify({'error': 'Invalid request.'}), 400
-    raw_q = str(body.get('question', '')).strip()
-    raw_a = str(body.get('answer', '')).strip()
+        return api_error(400, 'Invalid request.')
+    if not isinstance(body.get('question'), str) or not isinstance(body.get('answer'), str):
+        return api_error(400, 'Invalid request.')
+    raw_q = body['question'].strip()
+    raw_a = body['answer'].strip()
     if not raw_q or not raw_a:
-        return jsonify({'error': 'Invalid request.'}), 400
+        return api_error(400, 'Invalid request.')
+    if len(raw_q) > _max_len('user') or len(raw_a) > _max_len('assistant'):
+        return api_error(413, 'The question or answer is too long.', 'message_too_long')
     if safety_reply(raw_q) or unethical_reply(raw_q):
         return jsonify({'status': 'ok'})
 
@@ -2534,7 +2789,7 @@ def feedback():
     if not helpful and (safety_reply(question) or unethical_reply(question)):
         return jsonify({'status': 'ok'})
     if is_rate_limited(('feedback', session['user_id'])):
-        return jsonify({'error': 'Too many ratings. Please try again later.'}), 429
+        return api_error(429, 'Too many ratings. Please try again later.')
 
     day = today()
     with get_db() as db:

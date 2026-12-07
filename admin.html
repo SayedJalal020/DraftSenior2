@@ -38,6 +38,20 @@
   <h2>All accounts</h2>
   <div class="table-wrap accounts-scroll">__ALL__</div>
 
+  <h2>API keys</h2>
+  <p class="lede">A key lets an outside program use chat without signing in, by sending the header <code>Authorization: Bearer &lt;key&gt;</code>. A new key is shown once, at the top of this page, right after you create it. Revoking a key stops it working immediately.</p>
+  <form class="faq-add" method="POST" action="__PREFIX__/admin/api-keys/create">
+    <input type="hidden" name="csrf_token" value="__CSRF__"/>
+    <div class="faq-field">
+      <label class="field-label" for="new-key-label">Label for a new key</label>
+      <input id="new-key-label" type="text" name="label" maxlength="80" placeholder="e.g. Library kiosk" required/>
+    </div>
+    <div class="faq-actions">
+      <button type="submit" class="submit-btn">Create API key</button>
+    </div>
+  </form>
+  <div class="table-wrap accounts-scroll">__API_KEYS__</div>
+
   <h2>Staff activity &amp; knowledge audit log</h2>
   <p class="lede">Every edit to campus knowledge files and FAQs, with the staff member's email, IP address, and exact line-by-line diff. If a staff account enters wrong information or is compromised, revert its edits below and ban the account above.</p>
   __STAFF_AUDIT__

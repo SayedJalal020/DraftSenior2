@@ -1,0 +1,475 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "CSUBot",
+    "version": "1.0.0",
+    "description": "HTTP interface of the CSUBot campus assistant (app.py).\n\nMost routes are browser pages and HTML form posts; `/chat`, `/feedback` and `/health` are the JSON API.\n\n**Sign-in.** A signed `csubot_session` cookie set by `POST /login`. `/chat` also accepts an API key (`Authorization: Bearer <key>`) from outside programs.\n\n**CSRF.** Every POST made with the session cookie needs the per-session token: the `X-CSRF-Token` header for JSON requests, or the `csrf_token` form field. The token is in each page (hidden form field, and a meta tag on the chat page).\n\n**Errors.** Every JSON error has one shape, the `Error` schema: `error` (text to show), `code` (stable name), `status` (HTTP status) and `request_id`. Requests with a JSON content type, and `/chat`, `/feedback` and `/health`, get this shape for every error, including 404, 405, 413 and 500. Browser page requests keep HTML error pages and redirects.\n\n**Request identifiers.** Every response carries `X-Request-ID`. The Odin proxy creates the identifier and passes it to HPC1, which keeps it; a request that reaches Flask directly gets a new one. The same value is in every error body and in the server log line for that request.\n\n**Through the Odin proxy** (`cs.csub.edu`), a `/chat` request from the chat page always answers HTTP 200: an error from HPC1 becomes a single `Error` line in the stream, so read `status` from the line. A request that carries `Authorization: Bearer` gets the real HTTP status (401, 429, ...) with the `Error` body."
+  },
+  "servers": [
+    {"url": "https://cs.csub.edu/~ssayedmnasim/csubot", "description": "Public address (Odin reverse proxy)"},
+    {"url": "https://hpc1.csub.edu/ab-sayed", "description": "HPC1, campus network only"},
+    {"url": "http://localhost:5001", "description": "Local development"}
+  ],
+  "tags": [
+    {"name": "api", "description": "The chat page and the JSON endpoints"},
+    {"name": "account", "description": "Sign-in, sign-up and passwords (HTML)"},
+    {"name": "staff", "description": "Knowledge editor, FAQs, feedback queues, analytics. Roles: staff, admin"},
+    {"name": "admin", "description": "Accounts and the staff audit log. Role: admin"},
+    {"name": "assets", "description": "Static files"}
+  ],
+  "security": [{"session": []}],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["api"], "summary": "Service check", "security": [],
+        "responses": {
+          "200": {
+            "description": "The app is running.",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["client_ip", "model", "status"],
+              "properties": {
+                "status": {"type": "string", "enum": ["ok"]},
+                "model": {"type": "string", "example": "qwen3.5:9b"},
+                "client_ip": {"type": "string", "description": "The caller's address as the app sees it, after trusted proxies."}
+              }
+            }}}
+          }
+        }
+      }
+    },
+    "/chat": {
+      "post": {
+        "tags": ["api"], "summary": "Ask a question; the answer streams back",
+        "description": "Send the conversation so far, oldest first. Nothing is repaired: one malformed item refuses the whole request. Crisis and emergency messages are answered with fixed text before the rate limit and without the model.\n\n**Two ways in.** A signed-in browser sends its session cookie and the `X-CSRF-Token` header. A program sends `Authorization: Bearer <key>` with a key an admin created on `/admin`; it needs no cookie and no CSRF token. A key is read from that header only, never from the URL or the body. If the key is wrong or revoked and there is no signed-in session, the answer is 401 `invalid_api_key`.\n\n**Rate limits.** Each API key has its own allowance: `CSUBOT_API_RATE_LIMIT` requests (default 60) per `CSUBOT_API_RATE_WINDOW` seconds (default 3600), counted across all server workers. A signed-in account has 200 requests per hour.",
+        "security": [{"session": []}, {"apiKey": []}],
+        "parameters": [{"$ref": "#/components/parameters/CsrfHeaderForSession"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}},
+        "responses": {
+          "200": {
+            "description": "Newline-delimited JSON, one `ChatLine` per line. Normally: one line with `sources` (when campus sections matched), then the model's chunks (`message.content` holds the next piece of text, the last chunk has `done: true`). A safety or refusal reply is a single line with `safety` or `unethical` set. If the model fails after the stream began, the last line is an `Error`.",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/x-ndjson": {"schema": {"$ref": "#/components/schemas/ChatLine"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/ChatUnauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "503": {"$ref": "#/components/responses/Busy"}
+        }
+      }
+    },
+    "/feedback": {
+      "post": {
+        "tags": ["api"], "summary": "Rate an answer as helpful or not",
+        "parameters": [{"$ref": "#/components/parameters/CsrfHeader"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FeedbackRequest"}}}},
+        "responses": {
+          "200": {
+            "description": "Recorded (or deliberately not recorded, for safety-filtered messages).",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["ok"]}}}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "429": {"$ref": "#/components/responses/RateLimited"}
+        }
+      }
+    },
+    "/": {
+      "get": {"tags": ["api"], "summary": "Chat page", "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}}
+    },
+    "/privacy": {
+      "get": {"tags": ["account"], "summary": "Privacy notice and terms", "security": [], "responses": {"200": {"$ref": "#/components/responses/Page"}}}
+    },
+    "/login": {
+      "get": {
+        "tags": ["account"], "summary": "Sign-in page", "security": [],
+        "parameters": [{"$ref": "#/components/parameters/ErrorText"}, {"$ref": "#/components/parameters/NoticeText"}],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      },
+      "post": {
+        "tags": ["account"], "summary": "Sign in", "security": [],
+        "description": "Redirects to the page for the account's role, or back to `/login?error=...`. Five failures for one email and address lock sign-in for 15 minutes.",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["email", "password", "csrf_token"],
+          "properties": {"email": {"type": "string", "format": "email"}, "password": {"type": "string", "format": "password"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/signup": {
+      "get": {
+        "tags": ["account"], "summary": "Request-access page", "security": [],
+        "parameters": [{"$ref": "#/components/parameters/ErrorText"}],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      },
+      "post": {
+        "tags": ["account"], "summary": "Request an account (an admin must approve it)", "security": [],
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["email", "password", "csrf_token"],
+          "properties": {
+            "email": {"type": "string", "format": "email"},
+            "password": {"$ref": "#/components/schemas/NewPassword"},
+            "role": {"type": "string", "enum": ["student", "staff"], "default": "student"},
+            "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}
+          }
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/forgot-password": {
+      "get": {
+        "tags": ["account"], "summary": "Forgot-password page", "security": [],
+        "parameters": [{"$ref": "#/components/parameters/ErrorText"}],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      },
+      "post": {
+        "tags": ["account"], "summary": "Ask for a password reset", "security": [],
+        "description": "Emails a 15-minute link when SMTP is configured, otherwise queues the request for an admin. The reply is the same whether or not the account exists.",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["email", "csrf_token"],
+          "properties": {"email": {"type": "string", "format": "email"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/reset-password": {
+      "get": {
+        "tags": ["account"], "summary": "Page for choosing a new password from an emailed link", "security": [],
+        "parameters": [
+          {"name": "token", "in": "query", "required": true, "schema": {"type": "string", "maxLength": 200}},
+          {"$ref": "#/components/parameters/ErrorText"}
+        ],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      },
+      "post": {
+        "tags": ["account"], "summary": "Set a new password with an emailed token", "security": [],
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["token", "password", "confirm_password", "csrf_token"],
+          "properties": {
+            "token": {"type": "string", "maxLength": 200},
+            "password": {"$ref": "#/components/schemas/NewPassword"},
+            "confirm_password": {"type": "string", "format": "password"},
+            "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}
+          }
+        }}}},
+        "responses": {
+          "302": {"$ref": "#/components/responses/Redirect"},
+          "400": {"description": "The page again with the reason the password was refused.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"text/html": {"schema": {"type": "string"}}}}
+        }
+      }
+    },
+    "/pending": {
+      "get": {"tags": ["account"], "summary": "Account status page for accounts that are not approved", "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}}
+    },
+    "/change-password": {
+      "get": {
+        "tags": ["account"], "summary": "Page for replacing a temporary password",
+        "parameters": [{"$ref": "#/components/parameters/ErrorText"}],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      },
+      "post": {
+        "tags": ["account"], "summary": "Replace the current password",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["password", "confirm_password", "csrf_token"],
+          "properties": {
+            "password": {"$ref": "#/components/schemas/NewPassword"},
+            "confirm_password": {"type": "string", "format": "password"},
+            "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}
+          }
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/logout": {
+      "post": {
+        "tags": ["account"], "summary": "Sign out",
+        "requestBody": {"$ref": "#/components/requestBodies/CsrfOnly"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/staff": {
+      "get": {
+        "tags": ["staff"], "summary": "Knowledge editor, FAQs and feedback queues",
+        "parameters": [
+          {"name": "file", "in": "query", "description": "Knowledge file to open.", "schema": {"type": "string", "default": "library.md", "example": "calendar.md"}},
+          {"$ref": "#/components/parameters/FlashText"}
+        ],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/analytics": {
+      "get": {"tags": ["staff"], "summary": "Aggregate usage figures", "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}}
+    },
+    "/staff/save-file": {
+      "post": {
+        "tags": ["staff"], "summary": "Save a knowledge file",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["filename", "content", "revision", "csrf_token"],
+          "properties": {
+            "filename": {"type": "string", "example": "library.md"},
+            "content": {"type": "string", "description": "The whole file. It may not be empty."},
+            "revision": {"$ref": "#/components/schemas/Revision"},
+            "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}
+          }
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}, "409": {"$ref": "#/components/responses/EditConflict"}, "413": {"$ref": "#/components/responses/BodyTooLarge"}}
+      }
+    },
+    "/staff/restore-file": {
+      "post": {
+        "tags": ["staff"], "summary": "Restore an earlier version of a knowledge file",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["filename", "version", "revision", "csrf_token"],
+          "properties": {
+            "filename": {"type": "string", "example": "library.md"},
+            "version": {"type": "string", "pattern": "^\\d{8}-\\d{6}(-\\d+)?$", "example": "20261206-221500"},
+            "revision": {"$ref": "#/components/schemas/Revision"},
+            "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}
+          }
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}, "409": {"$ref": "#/components/responses/EditConflict"}}
+      }
+    },
+    "/staff/faq/add": {
+      "post": {
+        "tags": ["staff"], "summary": "Add an FAQ",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["question", "answer", "csrf_token"],
+          "properties": {"question": {"$ref": "#/components/schemas/FaqQuestion"}, "answer": {"$ref": "#/components/schemas/FaqAnswer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/staff/faq/update": {
+      "post": {
+        "tags": ["staff"], "summary": "Edit an FAQ",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["faq_id", "question", "answer", "csrf_token"],
+          "properties": {"faq_id": {"type": "integer"}, "question": {"$ref": "#/components/schemas/FaqQuestion"}, "answer": {"$ref": "#/components/schemas/FaqAnswer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/staff/faq/delete": {
+      "post": {
+        "tags": ["staff"], "summary": "Delete an FAQ",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["faq_id", "csrf_token"],
+          "properties": {"faq_id": {"type": "integer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/staff/unanswered/dismiss": {
+      "post": {
+        "tags": ["staff"], "summary": "Remove a topic from the unanswered queue",
+        "requestBody": {"$ref": "#/components/requestBodies/RowId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/staff/feedback/dismiss": {
+      "post": {
+        "tags": ["staff"], "summary": "Remove an entry from the not-helpful queue",
+        "requestBody": {"$ref": "#/components/requestBodies/RowId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/admin": {
+      "get": {
+        "tags": ["admin"], "summary": "Accounts, reset requests and the staff audit log",
+        "parameters": [
+          {"name": "actor", "in": "query", "description": "Show audit entries from this editor's email only.", "schema": {"type": "string"}},
+          {"$ref": "#/components/parameters/FlashText"}
+        ],
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}}
+      }
+    },
+    "/admin/approve": {
+      "post": {"tags": ["admin"], "summary": "Approve an account", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/deny": {
+      "post": {"tags": ["admin"], "summary": "Deny an account", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/ban": {
+      "post": {"tags": ["admin"], "summary": "Ban an account", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/unban": {
+      "post": {"tags": ["admin"], "summary": "Lift a ban", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/role": {
+      "post": {
+        "tags": ["admin"], "summary": "Switch an account between student and staff",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["user_id", "role", "csrf_token"],
+          "properties": {"user_id": {"type": "integer"}, "role": {"type": "string", "enum": ["student", "staff"]}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/admin/reset-password": {
+      "post": {"tags": ["admin"], "summary": "Issue a one-time temporary password", "description": "The temporary password is shown once on the next `/admin` page.", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/reset-dismiss": {
+      "post": {"tags": ["admin"], "summary": "Dismiss a password reset request", "requestBody": {"$ref": "#/components/requestBodies/UserId"},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}}
+    },
+    "/admin/api-keys/create": {
+      "post": {
+        "tags": ["admin"], "summary": "Create an API key for an outside program",
+        "description": "The new key is shown once, in the page this request returns. Only its SHA-256 is stored, so it cannot be shown again.",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["label", "csrf_token"],
+          "properties": {"label": {"type": "string", "description": "What the key is for. Cut to 80 characters.", "example": "Library kiosk"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"200": {"$ref": "#/components/responses/Page"}, "302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/admin/api-keys/revoke": {
+      "post": {
+        "tags": ["admin"], "summary": "Revoke an API key; it stops working at once",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["key_id", "csrf_token"],
+          "properties": {"key_id": {"type": "integer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}}
+      }
+    },
+    "/admin/audit/revert": {
+      "post": {
+        "tags": ["admin"], "summary": "Undo one recorded knowledge or FAQ change",
+        "requestBody": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+          "type": "object", "required": ["audit_id", "csrf_token"],
+          "properties": {"audit_id": {"type": "integer"}, "actor": {"type": "string", "description": "Keeps the audit filter on the page that follows."}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+        }}}},
+        "responses": {"302": {"$ref": "#/components/responses/Redirect"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/CsrfFailed"}, "409": {"$ref": "#/components/responses/EditConflict"}}
+      }
+    },
+    "/csubot.css": {"get": {"tags": ["assets"], "summary": "Chat stylesheet", "security": [], "responses": {"200": {"$ref": "#/components/responses/Asset"}}}},
+    "/panel.css": {"get": {"tags": ["assets"], "summary": "Stylesheet for the staff, admin and account pages", "security": [], "responses": {"200": {"$ref": "#/components/responses/Asset"}}}},
+    "/csubot.js": {"get": {"tags": ["assets"], "summary": "Chat client script", "security": [], "responses": {"200": {"$ref": "#/components/responses/Asset"}}}},
+    "/theme.js": {"get": {"tags": ["assets"], "summary": "Light and dark mode script", "security": [], "responses": {"200": {"$ref": "#/components/responses/Asset"}}}},
+    "/session-history.js": {"get": {"tags": ["assets"], "summary": "Per-sign-in chat history script", "security": [], "responses": {"200": {"$ref": "#/components/responses/Asset"}}}}
+  },
+  "components": {
+    "securitySchemes": {
+      "session": {"type": "apiKey", "in": "cookie", "name": "csubot_session", "description": "Signed session cookie from POST /login. Lasts 8 hours."},
+      "apiKey": {"type": "http", "scheme": "bearer", "description": "`Authorization: Bearer csubot_...`. For `/chat` only. An admin creates and revokes keys on `/admin`."}
+    },
+    "headers": {
+      "RequestId": {"description": "Identifier of this request. Also in error bodies and the server log.", "schema": {"type": "string", "pattern": "^[A-Za-z0-9._-]{8,64}$", "example": "9f2c1a7b04e6d853"}}
+    },
+    "parameters": {
+      "CsrfHeader": {"name": "X-CSRF-Token", "in": "header", "required": true, "description": "The per-session CSRF token.", "schema": {"$ref": "#/components/schemas/CsrfToken"}},
+      "CsrfHeaderForSession": {"name": "X-CSRF-Token", "in": "header", "required": false, "description": "The per-session CSRF token. Required with the session cookie; not needed with an API key.", "schema": {"$ref": "#/components/schemas/CsrfToken"}},
+      "ErrorText": {"name": "error", "in": "query", "description": "Message to show in the page's error box.", "schema": {"type": "string"}},
+      "NoticeText": {"name": "notice", "in": "query", "description": "Message to show in the page's notice box.", "schema": {"type": "string"}},
+      "FlashText": {"name": "flash", "in": "query", "description": "Result of the last action, shown at the top of the page.", "schema": {"type": "string"}}
+    },
+    "requestBodies": {
+      "CsrfOnly": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+        "type": "object", "required": ["csrf_token"], "properties": {"csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+      }}}},
+      "UserId": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+        "type": "object", "required": ["user_id", "csrf_token"],
+        "properties": {"user_id": {"type": "integer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+      }}}},
+      "RowId": {"required": true, "content": {"application/x-www-form-urlencoded": {"schema": {
+        "type": "object", "required": ["row_id", "csrf_token"],
+        "properties": {"row_id": {"type": "integer"}, "csrf_token": {"$ref": "#/components/schemas/CsrfToken"}}
+      }}}}
+    },
+    "responses": {
+      "Page": {"description": "An HTML page.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"text/html": {"schema": {"type": "string"}}}},
+      "Asset": {"description": "The file.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}},
+      "Redirect": {
+        "description": "Redirect. After a form post: to the page that shows the result (`flash`, `error` or `notice` in the query). Otherwise: to `/login` when signed out, or to the page the account is allowed to use when it may not use this one.",
+        "headers": {"Location": {"schema": {"type": "string"}}, "X-Request-ID": {"$ref": "#/components/headers/RequestId"}}
+      },
+      "BadRequest": {"description": "The body is not what the endpoint accepts. `code`: `invalid_request`, `invalid_message` or `invalid_role`.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Unauthorized": {"description": "Not signed in. Returned for every POST and for JSON requests; page requests are redirected to `/login` instead. `code`: `unauthorized`.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "ChatUnauthorized": {"description": "No valid sign-in. `code`: `invalid_api_key` (the `Authorization: Bearer` key is wrong or revoked, and there is no signed-in session) or `unauthorized` (no key and not signed in).", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Forbidden": {"description": "`code`: `csrf_failed` (missing or stale CSRF token), `account_not_approved`, `password_change_required`, or `forbidden` (role not allowed).", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "CsrfFailed": {"description": "Missing or stale CSRF token; nothing was changed. A short HTML page for form posts, an `Error` with `code` `csrf_failed` for JSON requests.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"text/html": {"schema": {"type": "string"}}, "application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "TooLarge": {"description": "`code`: `message_too_long`, `too_many_messages`, or `payload_too_large` (body over 1 MB).", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "BodyTooLarge": {"description": "The request body is over 1 MB.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"text/html": {"schema": {"type": "string"}}}},
+      "RateLimited": {"description": "This account or this API key has used its allowance; each is counted by itself. `code`: `rate_limited`.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Busy": {"description": "Every answer slot is in use; try again in a few seconds. `code`: `busy`.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "EditConflict": {"description": "The file changed after the editor loaded it. The current file is kept and the page offers the unsaved draft to copy.", "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}}, "content": {"text/html": {"schema": {"type": "string"}}}}
+    },
+    "schemas": {
+      "Error": {
+        "type": "object", "required": ["error", "code", "status", "request_id"],
+        "properties": {
+          "error": {"type": "string", "description": "A sentence that can be shown to the person.", "example": "Rate limit exceeded. Please wait before sending more messages."},
+          "code": {
+            "type": "string", "description": "Stable name for the kind of error.", "example": "rate_limited",
+            "enum": ["invalid_request", "invalid_message", "invalid_role", "message_too_long", "too_many_messages", "payload_too_large", "unauthorized", "invalid_api_key", "forbidden", "csrf_failed", "account_not_approved", "password_change_required", "not_found", "method_not_allowed", "rate_limited", "busy", "internal_error", "upstream_error", "upstream_unavailable", "upstream_timeout", "error"]
+          },
+          "status": {"type": "integer", "description": "The HTTP status. Inside a `/chat` stream it is the status the failure stands for.", "example": 429},
+          "request_id": {"type": "string", "description": "Same value as the `X-Request-ID` response header.", "example": "9f2c1a7b04e6d853"}
+        }
+      },
+      "UserMessage": {
+        "type": "object", "required": ["role", "content"],
+        "properties": {"role": {"type": "string", "enum": ["user"]}, "content": {"type": "string", "maxLength": 2000}}
+      },
+      "AssistantMessage": {
+        "type": "object", "required": ["role", "content"],
+        "description": "An earlier CSUBot answer sent back as history. Only its first 2000 characters are passed to the model.",
+        "properties": {"role": {"type": "string", "enum": ["assistant"]}, "content": {"type": "string", "maxLength": 16000}}
+      },
+      "ChatRequest": {
+        "type": "object", "required": ["messages"],
+        "properties": {
+          "messages": {
+            "type": "array", "minItems": 1, "maxItems": 100,
+            "description": "The conversation, oldest first. A `system` role, or any role other than these two, is refused.",
+            "items": {"oneOf": [{"$ref": "#/components/schemas/UserMessage"}, {"$ref": "#/components/schemas/AssistantMessage"}]}
+          }
+        },
+        "example": {"messages": [{"role": "user", "content": "When does the library close on Friday?"}]}
+      },
+      "ChatLine": {
+        "type": "object", "additionalProperties": true,
+        "description": "One line of the `/chat` stream. Model chunks come from Ollama unchanged, so they can carry more fields than listed here.",
+        "properties": {
+          "sources": {"type": "array", "description": "Campus sections the answer is built from.", "items": {
+            "type": "object", "required": ["title", "file", "updated"],
+            "properties": {"title": {"type": "string"}, "file": {"type": "string", "example": "library.md"}, "updated": {"type": "string", "description": "YYYY-MM-DD, or empty.", "example": "2026-11-20"}}
+          }},
+          "message": {"type": "object", "properties": {"role": {"type": "string", "enum": ["assistant"]}, "content": {"type": "string"}}},
+          "done": {"type": "boolean"},
+          "safety": {"type": "boolean", "description": "A fixed crisis or emergency reply; the model was not used."},
+          "unethical": {"type": "boolean", "description": "A fixed refusal; the model was not used."},
+          "error": {"type": "string"},
+          "code": {"type": "string"},
+          "status": {"type": "integer"},
+          "request_id": {"type": "string"}
+        }
+      },
+      "FeedbackRequest": {
+        "type": "object", "required": ["helpful", "question", "answer"],
+        "properties": {
+          "helpful": {"type": "boolean"},
+          "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "answer": {"type": "string", "minLength": 1, "maxLength": 16000}
+        }
+      },
+      "CsrfToken": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "NewPassword": {"type": "string", "format": "password", "minLength": 8, "description": "At most 72 bytes in UTF-8."},
+      "Revision": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the file text the editor loaded; from the hidden `revision` field on `/staff`."},
+      "FaqQuestion": {"type": "string", "description": "Cut to 500 characters."},
+      "FaqAnswer": {"type": "string", "description": "Cut to 4000 characters."}
+    }
+  }
+}

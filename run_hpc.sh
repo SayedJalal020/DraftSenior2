@@ -19,9 +19,9 @@ export CSUBOT_MODEL=qwen3.5:9b
 # Our own Ollama from ollama_hpc.sh (GPUs 1-3). Set to :11434 to use the shared one.
 export CSUBOT_OLLAMA="${CSUBOT_OLLAMA:-http://127.0.0.1:11435}"
 # gunicorn listens on this machine only: NGINX on HPC1 is the one way in
-# (location /ab-sayed -> http://127.0.0.1:5000). If something on another
-# machine has to reach port 5000 directly, start with CSUBOT_BIND=0.0.0.0.
-BIND_ADDRESS="${CSUBOT_BIND:-127.0.0.1}"
+# (location /ab-sayed -> http://127.0.0.1:5000), and it is the part that speaks
+# HTTPS. gunicorn itself is plain HTTP, so it is never put on the network.
+BIND_ADDRESS=127.0.0.1
 
 note() {
   echo "$(date '+%F %T') $*" | tee -a "$LOG_FILE" >&2

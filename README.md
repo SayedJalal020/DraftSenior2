@@ -63,6 +63,7 @@ On campus, `https://hpc1.csub.edu/ab-sayed/` also works directly. See `odin/READ
 ```
 ├── app.py                   # Flask routes, auth, CSRF/CSP, audit log, analytics, chat stream
 ├── rag.py                   # IDF retrieval, synonyms, Spanish, hybrid typo check, safety, dates
+├── openapi.json             # OpenAPI 3.0 description of every route (the tests check it against app.py)
 ├── knowledge/               # Campus facts, one Markdown file per topic (## sections)
 │   └── safety.md            # Fixed bilingual replies for crisis, assault, and emergency messages
 ├── index.html               # Student chat interface
@@ -147,7 +148,8 @@ CSUBOT_SMTP_FROM="CSUBot <your-bot-email@gmail.com>"
 ## Automated Tests & RAG Benchmarks
 
 ```bash
-# 128 Python unit & integration tests (runs both unprefixed and under CSUBOT_PREFIX=/ab-sayed)
+# 161 Python unit & integration tests (runs both unprefixed and under CSUBOT_PREFIX=/ab-sayed).
+# The 6 live proxy TLS tests need `php` (with curl) and `openssl`, and are skipped without them.
 .venv/bin/python -m unittest discover -s tests -v
 
 # 22 frontend JavaScript tests (storage, CSRF, stream chunking, XSS link sanitizer, abort/retry)
@@ -175,10 +177,12 @@ node tests/test_csubot_js.mjs
 | `CSUBOT_SECRET`            | dev fallback                      | from `.csubot_secret` (required)        |
 | `CSUBOT_MODEL`             | `qwen3.5:9b`                      | `qwen3.5:9b`                            |
 | `CSUBOT_OLLAMA`            | `http://127.0.0.1:11434`          | `http://127.0.0.1:11435` (`ollama_hpc.sh`) |
-| `CSUBOT_BIND` / `PORT`     | `0.0.0.0` / `5001`                | `127.0.0.1` / `5000` (behind NGINX)     |
+| `CSUBOT_BIND` / `PORT`     | `0.0.0.0` / `5001`                | always `127.0.0.1` / `5000` (behind NGINX) |
 | `CSUBOT_NUM_CTX`           | `2048`                            | `2048`                                  |
 | `CSUBOT_MAX_ANSWER_TOKENS` | `700`                             | `700`                                   |
 | `CSUBOT_CHAT_SLOTS`        | `5`                               | `5`                                     |
+| `CSUBOT_API_RATE_LIMIT`    | `60` (chat requests per API key)  | `60`                                    |
+| `CSUBOT_API_RATE_WINDOW`   | `3600` (seconds the limit covers) | `3600`                                  |
 | `CSUBOT_LOG_UNANSWERED`    | `1`                               | `1`                                     |
 | `CSUBOT_LLM_SCRUB`         | `1` (background topic anonymizer) | `1`                                     |
 | `CSUBOT_SPELL_FIX`         | `1` (fix spelling, then answer)   | `1`                                     |
@@ -193,7 +197,27 @@ node tests/test_csubot_js.mjs
 - **Public:** `GET /health`, `GET /privacy`, `GET|POST /login`, `GET|POST /signup`, `GET|POST /forgot-password`, `GET|POST /reset-password`, `GET /csubot.css`, `GET /panel.css`, `GET /csubot.js`, `GET /theme.js`, `GET /session-history.js`
 - **Authenticated:** `GET /`, `POST /chat`, `POST /feedback`, `GET /pending`, `GET|POST /change-password`, `POST /logout`
 - **Staff & Admin:** `GET /staff`, `GET /analytics`, `POST /staff/save-file`, `POST /staff/restore-file`, `POST /staff/faq/add|update|delete`, `POST /staff/unanswered/dismiss`, `POST /staff/feedback/dismiss`
-- **Admin only:** `GET /admin`, `POST /admin/approve|deny|ban|unban|role|reset-password|reset-dismiss`, `POST /admin/audit/revert`
+- **Admin only:** `GET /admin`, `POST /admin/approve|deny|ban|unban|role|reset-password|reset-dismiss`, `POST /admin/audit/revert`, `POST /admin/api-keys/create|revoke`
+
+Parameters, bodies, and responses for each route are in `openapi.json`.
+
+### API keys for outside programs
+
+An admin creates a key under **API keys** on `/admin`. The key is shown once, in that page; only its SHA-256 is stored, so a lost key is replaced, not recovered. **Revoke** stops a key at once. A key opens `POST /chat` and nothing else, and needs no cookie or CSRF token:
+
+```bash
+curl -N https://cs.csub.edu/~ssayedmnasim/csubot/chat \
+  -H "Authorization: Bearer $CSUBOT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "When does the library close on Friday?"}]}'
+```
+
+- The key is read from the `Authorization` header only, never from the URL or the body. Keep it out of web pages, repositories, and anything under `public_html`.
+- A wrong or revoked key with no signed-in session gets `401` (`invalid_api_key`).
+- Each key has its own allowance, `CSUBOT_API_RATE_LIMIT` requests per `CSUBOT_API_RATE_WINDOW` seconds, then `429` (`rate_limited`). The count is kept in SQLite, so it holds across Gunicorn workers. Signed-in accounts keep their own limit of 200 an hour.
+
+- **Errors:** every JSON error is `{"error": "<text>", "code": "<name>", "status": <HTTP status>, "request_id": "<id>"}`. `/chat`, `/feedback`, `/health`, and any request with a JSON content type get this shape for every error, including 404, 405, 413, and 500.
+- **Request identifiers:** every response carries `X-Request-ID`. The Odin proxy creates it and HPC1 keeps it, so one value names a request on both servers; it is also in each error body and in the Flask log line (`WARNING [<id>] in app: ...`).
+- **`/chat` input:** 1 to 100 messages, each with role `user` (up to 2000 characters) or `assistant` (up to 16000). Anything else, including a `system` role, refuses the whole request (`400` or `413`); nothing is silently dropped or shortened.
 
 ---
 
@@ -228,6 +252,7 @@ Verify that `client_ip` in `/health` shows your device's public IP address (not 
 - **Authentication & sessions:** Passwords use `bcrypt` (cost 12, max 72 UTF-8 bytes). Sessions use `HttpOnly`, `SameSite=Lax`, `Secure` (in production) signed cookies bound to an HMAC tag of `password_hash`, so password resets immediately revoke active sessions.
 - **Brute-force & signup rate limits:** 15-minute login lockout (`5` per email+IP, `20` per IP, `50` per email; expired IP records are automatically purged), `10`/hr signup limit per IP, `5`/hr reset limit per IP, and `200`/hr chat limit per account.
 - **CSP & XSS defense:** Every HTML response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and a strict `'self'` `Content-Security-Policy` with per-request script nonces. Model output is HTML-escaped before building `http(s)`/`mailto`/`tel` links.
+- **Odin to HPC1 is HTTPS only:** `odin/proxy.php` uses only `https://` upstreams and always checks HPC1's certificate and host name. There is no plain-HTTP fallback and no setting that skips the check; `run_hpc.sh` keeps gunicorn on loopback behind NGINX.
 - **Known campus infrastructure constraints:**
   - All `cs.csub.edu/~user/` pages share one browser origin; full isolation from other student `public_html` directories requires a dedicated hostname (e.g. `csubot.csub.edu`). Each sign-in has a separate tab-history key. Signed-out pages discard saved chat, and every logout form clears it.
   - Update `knowledge/safety.md` with CSUB's verified Title IX phone number and office location before campus-wide launch.
