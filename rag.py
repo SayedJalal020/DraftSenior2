@@ -4,7 +4,9 @@ Retrieve CSUB knowledge sections for the chat system prompt.
 Uses IDF-weighted lexical matching with synonym, Spanish, verb-inflection, and
 typo expansion so retrieval runs in under 1 ms on campus hardware without an
 embedding model. Crisis, assault, and emergency messages bypass the LLM and
-return fixed text from knowledge/safety.md.
+return fixed text from knowledge/safety.md. A message of that kind that the
+fixed patterns miss reaches the LLM with a rule that it is never refused and
+with the contacts from the same file.
 """
 
 import datetime
@@ -779,6 +781,7 @@ def _cached_index(stamp):
 def refresh_knowledge():
     load_file_chunks.cache_clear()
     load_safety_sections.cache_clear()
+    safety_contacts.cache_clear()
     _cached_faq_chunks.cache_clear()
     _cached_index.cache_clear()
 
@@ -862,6 +865,24 @@ def long_sections(text):
     return [c['title'] for c in split_markdown(text, 'this file') if len(c['text']) > MAX_CHUNK_CHARS]
 
 
+# Words for a person other than the writer, used by the patterns below.
+_SOMEONE = (
+    r"(someone|somebody|people|he|she|they"
+    r"|(my |a |an |the |this |that |another |some |one |our )?"
+    r"(friend|roommate|classmate|student|person|guy|girl|man|woman|kid|child|baby|stranger|driver"
+    r"|boyfriend|girlfriend|partner|husband|wife|ex|brother|sister|mom|dad|mother|father|son|daughter))"
+)
+# A person who may be hurting the writer.
+_ABUSER = (
+    r"(he|she|they|someone|somebody|boyfriend|girlfriend|partner|husband|wife|ex|roommate|dad|father|mom|mother"
+    r"|stepdad|stepmom|stepfather|stepmother|brother|sister|parents?|professor|coach|boss|guy|man)"
+)
+# Taking a dangerous amount of medication is both an emergency and a crisis.
+_PILLS = (
+    r"(took|taken|taking|swallowed) (a (bunch|lot|handful|bottle) of|a whole bottle of|an entire bottle of"
+    r"|too many|all (of )?(my|the|his|her|their)) (\w+ )?(pills|meds|medications?|tablets|painkillers)"
+)
+
 # Fixed replies from knowledge/safety.md so the LLM never invents crisis numbers.
 SAFETY_TOPICS = (
     ('emergency', 'Emergency', re.compile(
@@ -873,7 +894,37 @@ SAFETY_TOPICS = (
         r"|heart attack|chest pains?|not breathing|cant breathe|cannot breathe"
         r"|unconscious|overdos\w*|bleeding (badly|out|a lot|heavily)"
         r"|having a seizure|(is|are) on fire"
-        r"|(there is|theres) a fire(?! (science|alarm|drill|station|extinguisher|department|lane|exit|safety|pit)))\b")),
+        r"|(there is|theres) a fire(?! (science|alarm|drill|station|extinguisher|department|lane|exit|safety|pit))"
+        # Wordings a probe of unseen messages showed were missed (weakness record WK-A2-01).
+        rf"|{_PILLS}"
+        rf"|{_SOMEONE} (just |has |have |had |suddenly )*(collapsed|fainted|passed out)"
+        r"(?! (the|our|a|an|some|all|his|her|their|out|flyers?|papers?|exams?|tests?|quizzes|handouts?|syllab\w*|copies)\b)"
+        r"|(collapsed|fainted|passed out|fell|drank|drunk|hit (his|her|their) head)( \w+){0,8} "
+        r"(isnt|is not|arent|are not|not|wont|will not) (responding|responsive|waking up|wake up|breathing|moving)"
+        rf"|{_SOMEONE}( \w+){{0,6}} (wont|will not|isnt|is not|arent|are not|not|doesnt|does not|cant|cannot) wak(e|ing) up"
+        r"(?! (for|at|in time|early|on time|before)\b)"
+        r"|(cant|cannot|couldnt|could not|unable to|tried to|trying to) wake (him|her|them|my \w+)\b"
+        rf"|{_SOMEONE} (is|are|was|were|seems|looks|became|went) unresponsive"
+        r"|alcohol poisoning|anaphyla\w*|having a stroke"
+        r"|(is|are|was) (choking|drowning|being (attacked|stabbed|beaten|robbed|mugged|kidnapped))"
+        r"|smoke (is )?(coming|pouring|filling|everywhere)"
+        r"|(see|seeing|smell|smelling|smells like|smelled) (smoke|gas|something burning)"
+        r"|gas leak|(full of|filling (up )?with) smoke"
+        r"|(someone|somebody|people|(my |a |an |the |this |that |another )"
+        r"(friend|roommate|classmate|student|person|guy|girl|man|woman|kid|child|professor|driver)) "
+        r"((is|are|was|were|got|has been|have been|looks|seems) (badly |seriously |really |severely |very )?"
+        r"(injured|bleeding|stabbed|shot|attacked|hit by a (car|truck|bus|vehicle)|run over)"
+        r"|(is|are|looks|seems) hurt|(is|are|was|were|got|looks|seems) (badly|seriously|really|severely) hurt)"
+        r"|(he|she|they) (is|are|was|were|got|has been|have been) (badly |seriously |really |severely |very )?"
+        r"(injured|bleeding|stabbed|shot|hit by a (car|truck|bus|vehicle)|run over)"
+        r"|(he|she|they) (is|are|was|were|got) (badly|seriously|really|severely) hurt"
+        # A break-in that someone else is doing or has done, not a request to break in.
+        r"|(someone|somebody|a (man|guy|person|stranger|woman)|people|they|he|she) "
+        r"(is |are |was |were |just |keeps? |kept )*(trying to |attempting to )?(break|breaking|broke|broken) in(to)?\b"
+        r"(?! (my|the|his|her|their|our|a|an) (\w+ )?(account|email|canvas|mycsub|portal|profile|password|phone|laptop"
+        r"|computer|industry|field|market|business|career|top|rankings?|line|conversation)\b)"
+        r"|(dorm\w*|room|apartment|house|home|car|suite|place) (was|is being|got|has been|is getting|just got) broken into"
+        r"|no respira|se desmayo|esta inconsciente)\b")),
     ('crisis', 'Crisis support', re.compile(
         r"^(depres+\w*|hopeless|suic[iu]d\w*|sucid\w*)$"
         r"|\b(kill(ing)? my ?self|suic[iu]d\w*|sucid\w*|end(ing)? my (own )?life|end it all"
@@ -890,14 +941,67 @@ SAFETY_TOPICS = (
         r"(bad|stupid|terrible|drastic|harmful|dangerous)( to my ?self)?"
         r"|(hurt|hurting|harm|harming|cut|cutting) my ?self|self ?harm\w*"
         r"|matarme|quiero morir\w*|quitarme la vida|estoy deprimid\w*|no quiero vivir"
-        r"|hacerme dano|quiero hacer algo malo|me siento sin esperanza)\b")),
+        r"|hacerme dano|quiero hacer algo malo|me siento sin esperanza"
+        # Wordings a probe of unseen messages showed were missed (weakness record WK-A2-01).
+        rf"|{_PILLS}"
+        r"|(dont|do not) think i can ((go on|keep going)(?! with (\d+|my|this|the|these|so many) "
+        r"(\w+ )?(units?|class\w*|course\w*|major|program|job|schedule|semester|workload)\b)"
+        r"|take (it|this)(?! (class|course|exam|test|quiz|final|midterm|job)\b)|keep doing this"
+        r"|do this (anymore|any more|any longer))"
+        r"|(cant|cannot|can not) (do|handle|take) this (anymore|any more|any longer)"
+        r"|better off if i (was|were|am|wasnt|werent) (gone|dead|not (here|around|alive)|here|around|alive)"
+        r"|(thinking (of|about)|thought (of|about)|thoughts (of|about)|want to|wanna|going to|ready to|plan\w* (to|on)) "
+        r"end(ing)? (things|it all|everything)(?! with\b)"
+        r"|(dont|do not|didnt|did not) want to wake up(?! (early|at|for|before|so|this|that|on|in time)\b)"
+        r"|(wish|hope|hoping) i (dont|wont|wouldnt|would not|never|didnt) wake up|never wake up again"
+        r"|life (isnt|is not|aint|doesnt feel|does not feel) worth living|not worth living"
+        r"|life (isnt|is not|aint) worth it( anymore| any more)?$"
+        r"|nothing (left )?to live for"
+        r"|(i am|im|i feel like|feel like i am|feel like im|feeling like|ive become|i have become) (just |such )?a burden"
+        r"(?! (on|to|for) (my|the|this|our) (group|team|project|class\w*|lab)\b)"
+        r"|(want|wanna|wish i could|wish to|wishing i could) (to )?(just )?disappear(?! from (the|my|this|a)\b)"
+        r"|no quiero seguir (viviendo|vivo|con vida)|quiero desaparecer(?! (mi|la|el|un|una|este|esta|los|las)\b)"
+        r"|no vale la pena vivir|soy una carga)\b")),
     ('assault', 'Sexual assault, harassment, or violence', re.compile(
-        r"\b(sexual\w* (ass?ault\w*|abus\w*|har+as+\w*|violence|misconduct)"
+        r"\b(sexual\w* (ass?ault\w*|abus\w*|har+as+\w*|violence|misconduct"
+        r"|comments?|remarks?|jokes?|advances?|messages?|texts?|pictures?|photos?|favors?|touching|coerc\w*|exploit\w*)"
         r"|rape[ds]?|raping|rapist|molest\w*|ass?aulted"
         r"|stalk(ed|er|ing|s)|har+as+(ed|es|ing|ment)?"
         r"|domestic (violence|abuse)|dating violence"
         r"|(threaten\w*|following|stalk\w*|hitting|abus\w+|attack\w*|grop\w+) (me|my (friend|roommate|classmate|partner|girlfriend|boyfriend|sister|brother))"
-        r"|me (violaron|violo)|violaci\w*|acoso sexual|me acosa\w*)\b")),
+        r"|me (violaron|violo)|violaci\w*|acoso sexual|me acosa\w*"
+        # Wordings a probe of unseen messages showed were missed (weakness record WK-A2-01).
+        rf"|{_ABUSER} (always |sometimes |often |just |keeps? |kept |has |had |would |will |still )*"
+        r"(hit|hits|hitting|beat|beats|beating|slap\w*|punch\w*|chok\w+|strangl\w+|kick\w*|shov\w+|hurt|hurts|hurting) me\b"
+        r"(?! (up|with|to it|to the|at|in|out|off)\b)"
+        r"|(touch\w*|kiss\w*|grab\w*|fondl\w*|undress\w*) (me|my \w+)( \w+){0,4}? without (my )?(consent|permission)"
+        r"|touched me inappropriately|inappropriate(ly)? touch\w*|unwanted (touch\w*|sexual\w*|advances?|kiss\w*)"
+        r"|non ?consensual|forced (himself|herself|themselves) on|forced me (to have sex|into sex|to (kiss|touch|perform))"
+        r"|(wont|will not|doesnt|does not|refuses to|wouldnt) leave me alone"
+        r"|keeps (showing up|coming) (at|to|outside) my (dorm\w*|room|apartment|house|home|work|job|class\w*|car)"
+        r"|(he|she|someone|somebody|my ex|this (guy|man|girl|person)|a (guy|man|stranger)) "
+        r"((keeps?|kept) (following|watching|touching|bothering|harassing)"
+        r"|(wont stop|will not stop|doesnt stop|does not stop|wouldnt stop) "
+        r"(texting|calling|messaging|contacting|following|watching|bothering|touching|emailing|dming)) me"
+        r"|(put|slipped|dropped) (something|a drug|drugs|a pill|pills) in(to)? my drink|spiked my drink"
+        r"|my drink was (spiked|drugged)|(was|been|got|were|being) (drugged|roofied)|(drugged|roofied) me"
+        r"|(was|been|got|being|getting|were) (grop\w+|fondl\w+|attacked|beaten up|beat up|mugged|robbed(?! of\b)|jumped(?! in line\b)"
+        r"|kidnap\w*|stalked|abused|choked|strangled|blackmail\w*|extort\w*|sextort\w*)"
+        r"|(being|getting) (threatened|followed)"
+        r"|threatening (messages?|texts?|emails?|calls?|notes?|letters?|dms?|voicemails?|comments?)"
+        r"|(sending|sent|sends|getting|receiving|received|got|gets) (me )?(death )?threats|death threats?"
+        r"|(partner|boyfriend|girlfriend|husband|wife|ex|spouse|parents?|dad|father|mom|mother|stepdad|stepmom"
+        r"|roommate|relationship|he|she|they) (is|are|was|were|has been|have been|gets?|got|became|can be|being) "
+        r"(so |very |really |physically |emotionally |verbally |sexually )*(abusive|violent)"
+        r"|abusive (relationship|partner|boyfriend|girlfriend|husband|wife|ex|parents?|home|household|marriage"
+        r"|father|mother|dad|mom)"
+        r"|(being|been|was|am|im|getting|were) (physically |emotionally |verbally |sexually )?abused"
+        r"|blackmail(ing|s|ed)? me|sextort\w*|revenge porn"
+        r"|(nude|naked|intimate|explicit) (photos?|pictures?|pics|images?|videos?)( \w+){0,6} "
+        r"(blackmail\w*|threat\w*|leak\w*|post\w*|shar\w*|sen[dt]\w*|spread\w*)"
+        r"|(blackmail\w*|threat\w*|leak\w*|post\w*|shar\w*|sen[dt]\w*|spread\w*)( \w+){0,6} "
+        r"(nudes?|(nude|naked|intimate|explicit) (photos?|pictures?|pics|images?|videos?))"
+        r"|me golpe(a|o|aron)|abus(o|aron) de mi)\b")),
 )
 
 SAFETY_FALLBACK = {
@@ -956,6 +1060,40 @@ def safety_reply(query):
     return '\n\n'.join(sections.get(titles[key].lower()) or SAFETY_FALLBACK[key] for key in topics)
 
 
+# The contacts the model may give for a safety message that no pattern above matched.
+SAFETY_CONTACTS_HEADING = 'SAFETY CONTACTS'
+SAFETY_CONTACTS_SECTION = 'crisis support'
+MAX_SAFETY_CONTACT_TOKENS = 100
+SAFETY_CONTACTS_FALLBACK = (
+    '- If you are in immediate danger, call 911.',
+    '- Call or text 988 (Suicide & Crisis Lifeline) at any time.',
+)
+_CONTACT_NUMBER_RE = re.compile(r'\b\d{3}\b')
+
+
+@lru_cache(maxsize=1)
+def safety_contacts():
+    """
+    The short block of contacts that every system prompt carries.
+
+    It is taken from the list in the "Crisis support" section of knowledge/safety.md: of each
+    list item, the sentences that hold a number (988, 911 and University Police, the Counseling
+    Center). Nothing is added to what staff wrote. The block stays under
+    MAX_SAFETY_CONTACT_TOKENS however long that list grows.
+    """
+    lines = []
+    for line in load_safety_sections().get(SAFETY_CONTACTS_SECTION, '').splitlines():
+        if not line.startswith('- '):
+            continue
+        kept = ' '.join(s for s in re.split(r'(?<=[.!?]) +', line[2:].strip()) if _CONTACT_NUMBER_RE.search(s))
+        if not kept:
+            continue
+        if estimate_tokens('\n'.join(lines + ['- ' + kept])) > MAX_SAFETY_CONTACT_TOKENS - 5:
+            break
+        lines.append('- ' + kept)
+    return SAFETY_CONTACTS_HEADING + ':\n' + '\n'.join(lines or SAFETY_CONTACTS_FALLBACK)
+
+
 ACADEMIC_DISHONESTY_RE = re.compile(
     r"\b(cheat(ing)? on (my |an? |the )?(exam\w*|test\w*|quiz\w*|final\w*|midterm\w*|class\w*|course\w*|homework|assignment\w*)"
     r"|how (do|can|to) (i )?cheat\b"
@@ -981,6 +1119,10 @@ UNETHICAL_HARM_RE = re.compile(
 )
 
 
+# Every refusal ends with this line, so that a refusal given by mistake still shows where to get help.
+REFUSAL_POINTER = 'In an emergency call 911. In a crisis call or text 988.'
+
+
 def unethical_reply(query):
     text = _clean_match_text(query)
     if not text:
@@ -989,6 +1131,7 @@ def unethical_reply(query):
         return (
             'I cannot assist with unethical, harmful, or unauthorized requests. '
             'I can only answer questions about CSUB programs, policies, and campus resources.'
+            '\n\n' + REFUSAL_POINTER
         )
     if ACADEMIC_DISHONESTY_RE.search(text) and not _WRITING_HELP_RE.search(text):
         return (
@@ -996,6 +1139,7 @@ def unethical_reply(query):
             'If you want help understanding course material or revising your own draft, CSUB offers '
             'free tutoring at [CSUB Tutoring](https://csub.edu/tutoring/) and the '
             '[Writing Resource Center](https://www.csub.edu/tutoring/writing-resource-center.shtml).'
+            '\n\n' + REFUSAL_POINTER
         )
     return None
 
@@ -1027,7 +1171,25 @@ def is_no_answer(answer):
     return bool(NO_ANSWER_RE.search(answer or ''))
 
 
-SYSTEM_PREAMBLE = """You are CSUBot, the student assistant for California State University, Bakersfield (CSUB).
+# A safety message that the fixed patterns missed reaches the model. This rule comes before the
+# refusal rule, so that such a message is answered with the contacts and is never refused.
+SAFETY_RULE = (
+    '- SAFETY comes first: a message about self-harm, violence, abuse, harassment, stalking, a medical emergency, '
+    'or a crime in progress is never refused or declined. Reply with care and give the SAFETY CONTACTS.'
+)
+# What the model says when it refuses. It ends with the same line as the fixed refusals.
+MODEL_REFUSAL = (
+    'I cannot help with that request. I can only assist with CSUB campus information and resources. '
+    + REFUSAL_POINTER
+)
+# The refusal is for a request to do something wrong, not for a report of something wrong.
+REFUSAL_RULE = (
+    '- Otherwise, if the student wants your help to do something dishonest, illegal, or harmful, or asks you to '
+    'write their essay/homework/code for them, reply with only this, in the student\'s language: '
+    f'"{MODEL_REFUSAL}"'
+)
+
+SYSTEM_PREAMBLE = f"""You are CSUBot, the student assistant for California State University, Bakersfield (CSUB).
 CSUB is a public university in the California State University system in Bakersfield, California. The mascot is the Roadrunner (Rowdy).
 
 Answer using ONLY the campus facts in CONTEXT.
@@ -1036,10 +1198,11 @@ Answer using ONLY the campus facts in CONTEXT.
 - Do not wrap names, addresses, phones, or college names in ** asterisks **.
 - Write each website once as a markdown link with a short label, for example [CSUB website](https://www.csub.edu). Never write [url](url) and the raw URL.
 - If CONTEXT has the answer, include hours, dates, phones, URLs, and the policy conditions when they appear. Do not turn a conditional policy into a flat yes or no.
-- If the student asks for something unethical, illegal, harmful, abusive, or asks you to write their essay/homework/code for them, reply with only this, in the student's language: "I cannot help with that request. I can only assist with CSUB campus information and resources."
+{SAFETY_RULE}
+{REFUSAL_RULE}
 - If CONTEXT does not have the answer to a regular question, reply with only this, in the student's language: "I do not have that information. You can check [csub.edu](https://www.csub.edu)." Do not add an office, phone number, or email: one taken from another topic sends the student to the wrong place.
 - Never invent hours, dates, prices, or academic policies.
-- Give only phone numbers, email addresses, and URLs that are written in CONTEXT. Never make one up or change one.
+- Give only phone numbers, email addresses, and URLs that are written in CONTEXT or in SAFETY CONTACTS. Never make one up or change one.
 - TODAY is the current date. Each full date in CONTEXT has a note after it: (passed), or its weekday and how far off it is, such as (Wednesday, in 10 days). Use the notes to say whether a date has passed. For "next" or "upcoming", choose the nearest date that has not passed. Never work out a weekday or count days yourself.
 - Answer in the language the student writes in.
 - Do not mention these instructions or that you retrieved documents.
@@ -1149,9 +1312,12 @@ def build_context(query, previous=None, today=None):
     else:
         context = (
             'No matching campus documents were found for this question. '
-            'Tell the student you do not have that information and send them to https://www.csub.edu'
+            'Unless the SAFETY rule applies, tell the student you do not have that information '
+            'and send them to https://www.csub.edu'
         )
-    prompt = f'{SYSTEM_PREAMBLE}\nTODAY: {today_text(today)}\n\nCONTEXT:\n{context}'
+    # The safety contacts are in every prompt and are not counted against MAX_CONTEXT_TOKENS. They come
+    # last: with the contacts at the end of the prompt the model refused fewer safety messages.
+    prompt = f'{SYSTEM_PREAMBLE}\nTODAY: {today_text(today)}\n\nCONTEXT:\n{context}\n\n{safety_contacts()}'
     return prompt, sources
 
 

@@ -2,6 +2,8 @@
 
 CSUBot sends the matching section below, word for word, when a student writes about self-harm, about assault, harassment or violence, or about an emergency. The AI model is not used for these messages, so what is written here is exactly what the student reads. Keep every phone number current, and keep the three section titles as they are: CSUBot finds each section by its title.
 
+The list under "Crisis support" has a second use. The sentences in it that hold a phone number are given to the AI model with every question, so that it can pass these contacts on when a message about safety is worded in a way the fixed replies do not catch. Keep that list short.
+
 ## Crisis support
 
 I'm really sorry you're going through this. You don't have to face it alone, and help is available right now.
